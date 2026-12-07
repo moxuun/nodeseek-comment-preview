@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nodeseek楼中楼预览
 // @namespace    https://www.nodeseek.com/
-// @version      0.5.108
+// @version      0.5.109
 // @author       moxuun
 // @description  楼中楼、虚拟楼层流、原版评论布局、ANSI 代码块和标签页渲染、代码块复制、更窄灰色边缘、帖子回复、分页并发加载、图片灯箱和 V2Next 式预览刷新/滚动控制。
 // @license      MIT
@@ -128,9 +128,12 @@
 		function getPostContent(item) {
 			return qs(item, ":scope > article.post-content, :scope > .post-content") || qs(item, selectors.postContent);
 		}
+		const cachedOrigin = windowObj.location?.origin || "";
+		const SIMPLE_ROOT_PATH_RE = /^\/(?!\/)[A-Za-z0-9\-._~!$&'()*+,;=:@/?#[\]%]+$/;
 		function getSafeUrlAttribute(name, rawValue) {
 			if (typeof rawValue !== "string" || rawValue.length > 4096) return null;
 			if (name === "src" && rawValue.startsWith("data:image/")) return rawValue.length <= 262144 ? rawValue : null;
+			if (cachedOrigin && rawValue.charCodeAt(0) === 47 && SIMPLE_ROOT_PATH_RE.test(rawValue) && !rawValue.includes("/.")) return cachedOrigin + rawValue;
 			try {
 				const url = new URLCtor(rawValue, windowObj.location.href);
 				if (name === "href") return [
@@ -341,11 +344,17 @@
 	}
 	function createSsrStateService({ documentObj, windowObj, qs }) {
 		let liveState = null;
+		const utf8Decoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
+		const fromBase64 = Uint8Array.fromBase64;
+		function decodeBase64Utf8(encoded) {
+			if (typeof fromBase64 === "function" && utf8Decoder) return utf8Decoder.decode(fromBase64(encoded));
+			return decodeURIComponent(escape(atob(encoded)));
+		}
 		function extractSsrState(doc) {
 			try {
 				const encoded = qs(doc, "#temp-script[type=\"application/json\"]")?.textContent?.trim();
 				if (!encoded) return null;
-				return normalizeState(JSON.parse(decodeURIComponent(escape(atob(encoded)))));
+				return normalizeState(JSON.parse(decodeBase64Utf8(encoded)));
 			} catch {
 				return null;
 			}
@@ -565,8 +574,10 @@
 			}
 			throw new Error("抓取失败");
 		}
+		let sharedParser = null;
 		function parseHtml(html) {
-			const doc = new DOMParserCtor().parseFromString(html, "text/html");
+			if (!sharedParser) sharedParser = new DOMParserCtor();
+			const doc = sharedParser.parseFromString(html, "text/html");
 			doc.__xnsState = extractSsrState(doc);
 			return doc;
 		}
@@ -2482,6 +2493,7 @@
 	function createIdentityService({ documentObj, getSsrState }) {
 		let resolved = false;
 		let uid = null;
+		let nullCachedInTick = false;
 		function uidFromHref(href) {
 			const match = String(href || "").match(/\/space\/(\d+)/);
 			return match ? String(match[1]) : null;
@@ -2511,8 +2523,15 @@
 		}
 		function currentUserUid() {
 			if (resolved) return uid;
+			if (nullCachedInTick) return null;
 			uid = fromPageState() || fromUserMenu();
 			if (uid) resolved = true;
+			else {
+				nullCachedInTick = true;
+				queueMicrotask(() => {
+					nullCachedInTick = false;
+				});
+			}
 			return uid;
 		}
 		return Object.freeze({ currentUserUid });
@@ -4495,6 +4514,7 @@
 		"option",
 		"button"
 	];
+	var forbiddenTagSet = new Set(forbiddenTags);
 	var forbiddenAttributes = [
 		"style",
 		"srcdoc",
@@ -4503,61 +4523,134 @@
 		"contenteditable",
 		"ping"
 	];
-	function sanitizeImportedNode(sourceNode, options = {}) {
-		if (!sourceNode || forbiddenTags.includes(sourceNode.localName.toLowerCase())) return null;
-		const imported = purify_default.sanitize(sourceNode, {
-			RETURN_DOM_FRAGMENT: true,
-			FORBID_TAGS: forbiddenTags,
-			ADD_FORBID_CONTENTS: forbiddenTags,
-			FORBID_ATTR: forbiddenAttributes,
-			ADD_TAGS: ["use"]
-		}).firstElementChild;
-		if (!imported) return null;
-		for (const node of [imported, ...imported.querySelectorAll("*")]) {
-			for (const name of node.getAttributeNames()) if (name.startsWith("data-xns-")) node.removeAttribute(name);
-			if (node !== imported && !options.keepCommentMenu && node.matches(".comment-menu, .comment-actions")) {
+	var LOCAL_FRAGMENT_RE = /^#[\w:.-]+$/;
+	var fragmentPurifier = null;
+	var inPlacePurifier = null;
+	function getFragmentPurifier() {
+		if (!fragmentPurifier) {
+			fragmentPurifier = purify_default(window);
+			fragmentPurifier.setConfig({
+				RETURN_DOM_FRAGMENT: true,
+				FORBID_TAGS: forbiddenTags,
+				ADD_FORBID_CONTENTS: forbiddenTags,
+				FORBID_ATTR: forbiddenAttributes,
+				ADD_TAGS: ["use"]
+			});
+		}
+		return fragmentPurifier;
+	}
+	function getInPlacePurifier() {
+		if (!inPlacePurifier) {
+			inPlacePurifier = purify_default(window);
+			inPlacePurifier.setConfig({
+				IN_PLACE: true,
+				FORBID_TAGS: forbiddenTags,
+				ADD_FORBID_CONTENTS: forbiddenTags,
+				FORBID_ATTR: forbiddenAttributes,
+				ADD_TAGS: ["use"]
+			});
+		}
+		return inPlacePurifier;
+	}
+	function applyNodeSeekSanitizePolicy(imported, options = {}) {
+		const keepCommentMenu = Boolean(options.keepCommentMenu);
+		const deferImages = Boolean(options.deferImages);
+		const descendants = imported.querySelectorAll("*");
+		for (let i = -1; i < descendants.length; i += 1) {
+			const node = i < 0 ? imported : descendants[i];
+			if (i >= 0 && !keepCommentMenu && (node.classList.contains("comment-menu") || node.classList.contains("comment-actions"))) {
 				node.remove();
 				continue;
 			}
-			if (node !== imported) node.removeAttribute("id");
-			for (const name of [
-				"href",
-				"src",
-				"poster",
-				"xlink:href"
-			]) {
-				const value = node.getAttribute(name);
-				if (value === null) continue;
-				const localFragment = /^#[\w:.-]+$/.test(value.trim());
-				const safeValue = node.localName === "use" ? localFragment ? value.trim() : null : name === "xlink:href" && localFragment ? value.trim() : getSafeUrlAttribute(name === "poster" ? "src" : name === "xlink:href" ? "href" : name, value);
-				if (!safeValue) node.removeAttribute(name);
-				else if (options.deferImages && node.localName === "img" && name === "src") {
-					node.setAttribute("data-xns-deferred-src", safeValue);
-					node.removeAttribute(name);
-				} else node.setAttribute(name, safeValue);
+			const tag = node.localName;
+			let deferredImgSrc = null;
+			let hasAnchorLink = false;
+			if (node.hasAttributes()) {
+				const attrs = node.attributes;
+				for (let j = attrs.length - 1; j >= 0; j -= 1) {
+					const attr = attrs[j];
+					const name = attr.name;
+					if (name.startsWith("data-xns-")) {
+						node.removeAttribute(name);
+						continue;
+					}
+					if (i >= 0 && name === "id") {
+						node.removeAttribute("id");
+						continue;
+					}
+					if (name === "href" || name === "src" || name === "poster" || name === "xlink:href") {
+						const value = attr.value;
+						const trimmed = value.trim();
+						const localFragment = LOCAL_FRAGMENT_RE.test(trimmed);
+						const safeValue = tag === "use" ? localFragment ? trimmed : null : name === "xlink:href" && localFragment ? trimmed : getSafeUrlAttribute(name === "poster" ? "src" : name === "xlink:href" ? "href" : name, value);
+						if (!safeValue) node.removeAttribute(name);
+						else if (deferImages && tag === "img" && name === "src") {
+							deferredImgSrc = safeValue;
+							node.removeAttribute(name);
+						} else {
+							if (safeValue !== value) node.setAttribute(name, safeValue);
+							if (tag === "a" && (name === "href" || name === "xlink:href")) hasAnchorLink = true;
+						}
+					}
+				}
 			}
-			if (node.localName === "a" && (node.hasAttribute("href") || node.hasAttribute("xlink:href"))) {
+			if (deferredImgSrc !== null) node.setAttribute("data-xns-deferred-src", deferredImgSrc);
+			if (hasAnchorLink) {
 				node.setAttribute("target", "_blank");
 				node.setAttribute("rel", "noopener noreferrer");
 			}
-			if (node.localName === "img") {
+			if (tag === "img") {
 				node.setAttribute("loading", "lazy");
 				node.setAttribute("decoding", "async");
 				node.setAttribute("referrerpolicy", "origin");
 			}
 		}
+	}
+	function sanitizeDetachedCommentList(list) {
+		if (!list || forbiddenTagSet.has(list.localName.toLowerCase())) return;
+		getInPlacePurifier().sanitize(list);
+	}
+	function sanitizeImportedNode(sourceNode, options = {}) {
+		if (!sourceNode || forbiddenTagSet.has(sourceNode.localName.toLowerCase())) return null;
+		const imported = getFragmentPurifier().sanitize(sourceNode).firstElementChild;
+		if (!imported) return null;
+		applyNodeSeekSanitizePolicy(imported, options);
 		return document.adoptNode(imported);
 	}
 	function createContentParser({ documentObj, qs, qsa, parseSameOriginUrl, getPostInfo, safePositiveInt, getFloor, getCommentId, getAuthorName, getPostContent, getCurrentUserUid }) {
 		const ssrCommentIndexes = new WeakMap();
-		function extractReplyMetadata(item, postId) {
-			const firstParagraph = getPostContent(item)?.querySelector(":scope > p:first-child");
-			const firstText = firstParagraph?.textContent?.trim() || "";
+		function findDirectCommentParts(item) {
+			let meta = null;
+			let content = null;
+			let menu = null;
+			for (let child = item.firstElementChild; child; child = child.nextElementSibling) {
+				const cls = child.classList;
+				if (!meta && cls.contains("nsk-content-meta-info")) meta = child;
+				else if (!content && cls.contains("post-content")) content = child;
+				else if (!menu && (cls.contains("comment-menu") || cls.contains("comment-actions"))) menu = child;
+			}
+			return {
+				meta,
+				content,
+				menu
+			};
+		}
+		function extractReplyMetadata(item, postId, directContent) {
+			const firstChild = (directContent !== void 0 ? directContent || getPostContent(item) : getPostContent(item))?.firstElementChild;
+			const firstParagraph = firstChild && firstChild.localName === "p" ? firstChild : null;
+			if (!firstParagraph) return null;
+			const firstText = firstParagraph.textContent?.trim() || "";
+			if (firstText.charCodeAt(0) !== 64) return null;
 			const match = /^@([^\s]+)\s+#([1-9]\d*)/.exec(firstText);
 			if (!match) return null;
 			const targetFloor = safePositiveInt(match[2]);
 			if (targetFloor === null) return null;
-			const floorLink = qsa(firstParagraph, "a").find((link) => /^#\d+$/.test((link.textContent || "").trim()));
+			const links = firstParagraph.getElementsByTagName("a");
+			let floorLink = null;
+			for (let i = 0; i < links.length; i += 1) if (/^#\d+$/.test((links[i].textContent || "").trim())) {
+				floorLink = links[i];
+				break;
+			}
 			if (floorLink) {
 				const linkedUrl = parseSameOriginUrl(floorLink.getAttribute("href") || "");
 				const linkedInfo = linkedUrl ? getPostInfo(linkedUrl.href) : null;
@@ -4568,12 +4661,59 @@
 				targetUser: match[1].slice(0, 80)
 			};
 		}
-		function isPinnedComment(item) {
+		const PINNED_META_SELECTOR = ".hot-badge, .pined-comment-badge, [title=\"置顶\"], [title*=\"HOT\"], [class*=\"hot\"]";
+		function isPinnedComment(item, directMeta) {
+			if (directMeta !== void 0) return Boolean(directMeta && directMeta.querySelector(PINNED_META_SELECTOR));
 			return Boolean(qs(item, ".nsk-content-meta-info .hot-badge, .nsk-content-meta-info .pined-comment-badge, .nsk-content-meta-info [title=\"置顶\"], .nsk-content-meta-info [title*=\"HOT\"], .nsk-content-meta-info [class*=\"hot\"]"));
 		}
-		function hasOwnEditOption(item) {
+		function hasOwnEditOption(item, directMenu) {
+			if (directMenu !== void 0) {
+				if (!directMenu) return false;
+				for (let child = directMenu.firstElementChild; child; child = child.nextElementSibling) if (child.classList.contains("menu-item") && (child.textContent || "").trim() === "编辑" && !child.getAttribute("data-xns-action")) return true;
+				return false;
+			}
 			if (!item?.querySelector) return false;
 			return qsa(item, ":scope > .comment-menu > .menu-item, :scope > .comment-actions > .menu-item").some((el) => (el.textContent || "").trim() === "编辑" && !el.getAttribute("data-xns-action"));
+		}
+		function extractAuthorInfo(item, directMeta) {
+			if (directMeta) {
+				const links = directMeta.getElementsByTagName("a");
+				let authorLink = null;
+				let uid = null;
+				for (let i = 0; i < links.length; i += 1) {
+					const link = links[i];
+					const href = link.getAttribute("href") || "";
+					const isAuthor = link.classList.contains("author-name");
+					const spaceIdx = href.indexOf("/space/");
+					if (!authorLink && (isAuthor || spaceIdx >= 0)) authorLink = link;
+					if (uid === null && spaceIdx >= 0) {
+						const match = /\/space\/(\d+)/.exec(href);
+						if (match) uid = match[1];
+					}
+					if (authorLink && uid !== null) break;
+				}
+				const profileName = authorLink?.textContent?.trim();
+				if (profileName) return {
+					author: profileName.slice(0, 80),
+					authorUid: uid
+				};
+				const imgs = directMeta.getElementsByTagName("img");
+				for (let i = 0; i < imgs.length; i += 1) {
+					const alt = imgs[i].getAttribute("alt")?.trim();
+					if (alt) return {
+						author: alt.slice(0, 80),
+						authorUid: uid
+					};
+				}
+				return {
+					author: "该用户",
+					authorUid: uid
+				};
+			}
+			return {
+				author: getAuthorName(item),
+				authorUid: getCommentAuthorUid(item)
+			};
 		}
 		function getCommentAuthorUid(item) {
 			try {
@@ -4598,16 +4738,18 @@
 			if (!node) return null;
 			const commentId = getCommentId(item);
 			const currentUserUid = (typeof options.getCurrentUserUid === "function" ? options.getCurrentUserUid() : getCurrentUserUid()) || getStateUserUid(options.state);
+			const { meta, content, menu } = findDirectCommentParts(item);
+			const { author, authorUid } = extractAuthorInfo(item, meta);
 			return {
 				floor,
 				page,
 				postId,
 				index,
 				current,
-				isMine: hasOwnEditOption(item) || currentUserUid !== null && getCommentAuthorUid(item) === currentUserUid,
-				pinned: isPinnedComment(item),
-				author: getAuthorName(item),
-				reply: extractReplyMetadata(item, postId),
+				isMine: hasOwnEditOption(item, menu) || currentUserUid !== null && (authorUid ?? getCommentAuthorUid(item)) === currentUserUid,
+				pinned: isPinnedComment(item, meta),
+				author,
+				reply: extractReplyMetadata(item, postId, content),
 				counts: commentId !== null && options.state ? getSsrCommentCounts(options.state, commentId) : null,
 				markdown: commentId !== null && options.state ? getSsrCommentMarkdown(options.state, commentId) : null,
 				node: current ? node : null,
@@ -4615,6 +4757,64 @@
 				parent: null,
 				children: []
 			};
+		}
+		function collectDetachedPageRecords(root, postId, page, options = {}) {
+			const list = findCommentList(root);
+			if (!list) return [];
+			const rawItems = [];
+			for (let child = list.firstElementChild; child; child = child.nextElementSibling) if (child.matches?.(SELECTORS.commentItem)) rawItems.push(child);
+			if (rawItems.length === 0) return [];
+			const currentUserUid = (typeof options.getCurrentUserUid === "function" ? options.getCurrentUserUid() : getCurrentUserUid()) || getStateUserUid(options.state);
+			const metaList = [];
+			for (let index = 0; index < rawItems.length; index += 1) {
+				const item = rawItems[index];
+				const floor = getFloor(item);
+				if (floor === null) continue;
+				const commentId = getCommentId(item);
+				const { meta, content, menu } = findDirectCommentParts(item);
+				const { author, authorUid } = extractAuthorInfo(item, meta);
+				metaList.push({
+					item,
+					floor,
+					index,
+					isMine: hasOwnEditOption(item, menu) || currentUserUid !== null && (authorUid ?? getCommentAuthorUid(item)) === currentUserUid,
+					pinned: isPinnedComment(item, meta),
+					author,
+					reply: extractReplyMetadata(item, postId, content),
+					counts: commentId !== null && options.state ? getSsrCommentCounts(options.state, commentId) : null,
+					markdown: commentId !== null && options.state ? getSsrCommentMarkdown(options.state, commentId) : null
+				});
+			}
+			if (metaList.length === 0) return [];
+			sanitizeDetachedCommentList(list);
+			const sanitizeOptions = {
+				keepCommentMenu: options.keepCommentMenu,
+				deferImages: true
+			};
+			const records = [];
+			for (let i = 0; i < metaList.length; i += 1) {
+				const m = metaList[i];
+				if (m.item.parentNode !== list) continue;
+				applyNodeSeekSanitizePolicy(m.item, sanitizeOptions);
+				records.push({
+					floor: m.floor,
+					page,
+					postId,
+					index: m.index,
+					current: false,
+					isMine: m.isMine,
+					pinned: m.pinned,
+					author: m.author,
+					reply: m.reply,
+					counts: m.counts,
+					markdown: m.markdown,
+					node: null,
+					html: m.item.outerHTML,
+					parent: null,
+					children: []
+				});
+			}
+			return records;
 		}
 		let scratchTemplate = null;
 		function materializeCommentNode(record) {
@@ -4689,13 +4889,14 @@
 			hasOwnEditOption,
 			getCommentAuthorUid,
 			getCommentRecord,
+			collectDetachedPageRecords,
 			materializeCommentNode,
 			releaseCommentNode,
 			releaseCommentHtml,
 			getSsrCommentCounts
 		});
 	}
-	var { getCommentRecord, getSsrCommentCounts, materializeCommentNode, releaseCommentNode } = createContentParser({
+	var { collectDetachedPageRecords, getCommentRecord, getSsrCommentCounts, materializeCommentNode, releaseCommentNode } = createContentParser({
 		documentObj: document,
 		qs,
 		qsa,
@@ -4731,7 +4932,7 @@
 		parseSameOriginUrl,
 		getPostInfo
 	});
-	function createPageLoader({ windowObj, maxPage, getMaxPage, concurrency, requestGapMs, fetchHtml, parseHtml, getPageNumbers, getCommentItems, getCommentRecord, getDocState, getCurrentUserUid, buildPostUrl }) {
+	function createPageLoader({ windowObj, maxPage, getMaxPage, concurrency, requestGapMs, fetchHtml, parseHtml, getPageNumbers, collectDetachedPageRecords, getDocState, getCurrentUserUid, buildPostUrl }) {
 		function createRequestGate(gapMs) {
 			const cooldownGap = Number.isFinite(Number(gapMs)) ? Math.max(0, Number(gapMs)) : 0;
 			let currentGap = cooldownGap;
@@ -4771,11 +4972,11 @@
 		}
 		function collectPageRecords(info, root, page) {
 			const state = getDocState(root);
-			return getCommentItems(root).map((item, index) => getCommentRecord(item, info.postId, page, index, false, {
+			return collectDetachedPageRecords(root, info.postId, page, {
 				keepCommentMenu: true,
 				state,
 				getCurrentUserUid
-			})).filter((record) => record !== null);
+			});
 		}
 		async function fetchPostPages(info, firstDocument, options = {}) {
 			const pageLimit = Math.min(maxPage, Math.max(1, Number(options.pageLimit) || Number(getMaxPage?.()) || maxPage));
@@ -4914,8 +5115,7 @@
 		fetchHtml,
 		parseHtml,
 		getPageNumbers,
-		getCommentItems,
-		getCommentRecord,
+		collectDetachedPageRecords,
 		getDocState,
 		getCurrentUserUid,
 		buildPostUrl
@@ -5696,7 +5896,7 @@
 	var prepareCommentRecord = (record, depth, thread) => xnsPreviewRenderer.prepareCommentRecord(record, depth, thread);
 	var updateThreadGeometry = (node, entry) => xnsPreviewRenderer.updateThreadGeometry(node, entry);
 	var renderPreviewRecords = (section, info, records, options) => xnsPreviewRenderer.renderPreviewRecords(section, info, records, options);
-	function createPostPageController({ documentObj, windowObj, appState, selectors, maxPage, findCommentList, createElement, qs, qsa, fetchHtml, parseHtml, getFloor, getCommentItems, sanitizeImportedNode, releaseCommentNode, getSsrState, getCurrentUserUid, getCommentRecord, fetchPostPages, flattenReplyTree, createCommentVirtualizer, prepareCommentRecord, updateThreadGeometry, addRemoteNote, installPreviewFeatures, formatPageStatus, updateSettings, getMaxPage, buildPostUrl }) {
+	function createPostPageController({ documentObj, windowObj, appState, selectors, maxPage, findCommentList, createElement, qs, qsa, fetchHtml, parseHtml, getFloor, getCommentItems, sanitizeImportedNode, releaseCommentNode, getSsrState, getCurrentUserUid, getCommentRecord, collectDetachedPageRecords, fetchPostPages, flattenReplyTree, createCommentVirtualizer, prepareCommentRecord, updateThreadGeometry, addRemoteNote, installPreviewFeatures, formatPageStatus, updateSettings, getMaxPage, buildPostUrl }) {
 		const NATIVE_EDIT_REQUEST_KEY = "xns-comment-preview-native-edit";
 		return class PostPageController {
 			info;
@@ -6048,11 +6248,11 @@
 			}
 			collectRemoteRecords(root, page) {
 				const state = getSsrState(root);
-				return getCommentItems(root).map((item, index) => getCommentRecord(item, this.info.postId, page, index, false, {
+				return collectDetachedPageRecords(root, this.info.postId, page, {
 					keepCommentMenu: true,
 					state,
 					getCurrentUserUid
-				})).filter((record) => Boolean(record));
+				});
 			}
 			setMode(mode) {
 				if (!["thread", "original"].includes(mode)) return;
@@ -6190,6 +6390,7 @@
 		getSsrState,
 		getCurrentUserUid,
 		getCommentRecord,
+		collectDetachedPageRecords,
 		fetchPostPages,
 		flattenReplyTree,
 		createCommentVirtualizer,

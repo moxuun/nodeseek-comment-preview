@@ -56,12 +56,22 @@ function createSsrStateService({ documentObj, windowObj, qs }: SsrStateDeps) {
   // 而帖子页当前页评论的计数与“已操作”标记是在那之后才读的，必须留下副本。
   let liveState: SsrState | null = null;
 
+  const utf8Decoder = typeof TextDecoder === 'function' ? new TextDecoder() : null;
+  const fromBase64 = (Uint8Array as unknown as { fromBase64?: (input: string) => Uint8Array }).fromBase64;
+
+  function decodeBase64Utf8(encoded: string): string {
+    if (typeof fromBase64 === 'function' && utf8Decoder) {
+      return utf8Decoder.decode(fromBase64(encoded));
+    }
+    return decodeURIComponent(escape(atob(encoded)));
+  }
+
   function extractSsrState(doc: Document): SsrState | null {
     try {
       const script = qs(doc, '#temp-script[type="application/json"]');
       const encoded = script?.textContent?.trim();
       if (!encoded) return null;
-      return normalizeState(JSON.parse(decodeURIComponent(escape(atob(encoded)))));
+      return normalizeState(JSON.parse(decodeBase64Utf8(encoded)));
     } catch { return null; }
   }
 

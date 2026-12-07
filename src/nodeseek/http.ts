@@ -255,8 +255,11 @@ function createHttpClient({
     throw new Error('抓取失败');
   }
 
+  let sharedParser: DOMParser | null = null;
+
   function parseHtml(html: string): Document {
-    const doc = new DOMParserCtor().parseFromString(html, 'text/html');
+    if (!sharedParser) sharedParser = new DOMParserCtor();
+    const doc = sharedParser.parseFromString(html, 'text/html');
     (doc as Document & { __xnsState?: SsrState | null }).__xnsState = extractSsrState(doc);
     return doc;
   }

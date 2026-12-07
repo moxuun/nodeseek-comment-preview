@@ -1,8 +1,7 @@
 import { createRecordMerger } from '../comments/thread.js';
 import { MAX_PAGE, PAGE_CONCURRENCY, PAGE_REQUEST_GAP } from '../core/config.js';
-import { getCommentItems } from '../core/dom.js';
 import { getMaxPage } from '../core/preferences.js';
-import { getCommentRecord } from '../nodeseek/content-parser.js';
+import { collectDetachedPageRecords } from '../nodeseek/content-parser.js';
 import type { CommentRecord, CommentRecordOptions, SsrState } from '../nodeseek/content-parser.js';
 import { fetchHtml, isAbortError, parseHtml } from '../nodeseek/http.js';
 import { getCurrentUserUid } from '../nodeseek/identity.js';
@@ -79,15 +78,12 @@ interface PageLoaderDeps {
   fetchHtml: (url: URL | null, options?: FetchHtmlOptions) => Promise<{ html: string; url: URL | null }>;
   parseHtml: (html: string, url: URL | null) => Document;
   getPageNumbers: (root: Document, postId: string) => Set<number>;
-  getCommentItems: (root: Document) => Element[];
-  getCommentRecord: (
-    item: Element,
+  collectDetachedPageRecords: (
+    root: Document,
     postId: string,
     page: number,
-    index: number,
-    current: boolean,
     options: CommentRecordOptions,
-  ) => CommentRecord | null;
+  ) => CommentRecord[];
   getDocState: (root: Document) => SsrState | null;
   getCurrentUserUid: () => string | null;
   buildPostUrl: (postId: string, page?: number, floor?: number | null) => URL | null;
@@ -102,8 +98,7 @@ function createPageLoader({
   fetchHtml,
   parseHtml,
   getPageNumbers,
-  getCommentItems,
-  getCommentRecord,
+  collectDetachedPageRecords,
   getDocState,
   getCurrentUserUid,
   buildPostUrl,
@@ -143,9 +138,7 @@ function createPageLoader({
 
   function collectPageRecords(info: PostInfo, root: Document, page: number): CommentRecord[] {
     const state = getDocState(root);
-    return getCommentItems(root)
-      .map((item, index) => getCommentRecord(item, info.postId, page, index, false, { keepCommentMenu: true, state, getCurrentUserUid }))
-      .filter((record): record is CommentRecord => record !== null);
+    return collectDetachedPageRecords(root, info.postId, page, { keepCommentMenu: true, state, getCurrentUserUid });
   }
 
   async function fetchPostPages(info: PostInfo, firstDocument: Document, options: FetchPostPagesOptions = {}): Promise<FetchPostPagesResult> {
@@ -299,8 +292,7 @@ const xnsPageLoader = createPageLoader({
   fetchHtml,
   parseHtml,
   getPageNumbers,
-  getCommentItems,
-  getCommentRecord,
+  collectDetachedPageRecords,
   getDocState,
   getCurrentUserUid,
   buildPostUrl,

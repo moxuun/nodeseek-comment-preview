@@ -71,9 +71,16 @@ function createDomTools({ documentObj, windowObj, selectors, URLCtor }: DomTools
     return qs(item, ':scope > article.post-content, :scope > .post-content') || qs(item, selectors.postContent);
   }
 
+  const cachedOrigin = windowObj.location?.origin || '';
+  const SIMPLE_ROOT_PATH_RE = /^\/(?!\/)[A-Za-z0-9\-._~!$&'()*+,;=:@/?#[\]%]+$/;
+
   function getSafeUrlAttribute(name: string, rawValue: unknown): string | null {
     if (typeof rawValue !== 'string' || rawValue.length > 4_096) return null;
     if (name === 'src' && rawValue.startsWith('data:image/')) return rawValue.length <= 262_144 ? rawValue : null;
+    // 快速路径：无点段跳转的站内绝对路径无需构造 URL 对象即可精确归一化。
+    if (cachedOrigin && rawValue.charCodeAt(0) === 47 && SIMPLE_ROOT_PATH_RE.test(rawValue) && !rawValue.includes('/.')) {
+      return cachedOrigin + rawValue;
+    }
     try {
       const url = new URLCtor(rawValue, windowObj.location.href);
       if (name === 'href') return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? url.href : null;

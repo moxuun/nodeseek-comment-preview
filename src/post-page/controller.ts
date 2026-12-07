@@ -5,7 +5,7 @@ import { createElement, findCommentList, getCommentId, getCommentItems, getFloor
 import { getMaxPage, updateSettings } from '../core/preferences.js';
 import { fetchPostPages } from '../data/page-loader.js';
 import { installPreviewFeatures } from '../features/content.js';
-import { getCommentRecord, releaseCommentNode, sanitizeImportedNode } from '../nodeseek/content-parser.js';
+import { collectDetachedPageRecords, getCommentRecord, releaseCommentNode, sanitizeImportedNode } from '../nodeseek/content-parser.js';
 import { fetchHtml, isAbortError, parseHtml } from '../nodeseek/http.js';
 import { getCurrentUserUid } from '../nodeseek/identity.js';
 import { getPageNumbers } from '../nodeseek/pagination.js';
@@ -67,6 +67,7 @@ interface PostPageControllerDeps {
   getSsrState: typeof getSsrState;
   getCurrentUserUid: typeof getCurrentUserUid;
   getCommentRecord: typeof getCommentRecord;
+  collectDetachedPageRecords: typeof collectDetachedPageRecords;
   fetchPostPages: typeof fetchPostPages;
   flattenReplyTree: typeof flattenReplyTree;
   createCommentVirtualizer: typeof createCommentVirtualizer;
@@ -99,6 +100,7 @@ function createPostPageController({
   getSsrState,
   getCurrentUserUid,
   getCommentRecord,
+  collectDetachedPageRecords,
   fetchPostPages,
   flattenReplyTree,
   createCommentVirtualizer,
@@ -486,13 +488,11 @@ function createPostPageController({
 
     collectRemoteRecords(root: Document, page: number): CommentRecord[] {
       const state = getSsrState(root);
-      return getCommentItems(root)
-        .map((item, index) => getCommentRecord(item, this.info.postId, page, index, false, {
-          keepCommentMenu: true,
-          state,
-          getCurrentUserUid,
-        }))
-        .filter((record): record is CommentRecord => Boolean(record));
+      return collectDetachedPageRecords(root, this.info.postId, page, {
+        keepCommentMenu: true,
+        state,
+        getCurrentUserUid,
+      });
     }
 
     setMode(mode: PostMode): void {
@@ -648,6 +648,7 @@ const PostEnhancer = createPostPageController({
   getSsrState,
   getCurrentUserUid,
   getCommentRecord,
+  collectDetachedPageRecords,
   fetchPostPages,
   flattenReplyTree,
   createCommentVirtualizer,

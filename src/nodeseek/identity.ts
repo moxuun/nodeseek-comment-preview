@@ -11,6 +11,7 @@ interface IdentityDeps {
 function createIdentityService({ documentObj, getSsrState }: IdentityDeps) {
   let resolved = false;
   let uid: string | null = null;
+  let nullCachedInTick = false;
 
   function uidFromHref(href: unknown): string | null {
     const match = String(href || '').match(/\/space\/(\d+)/);
@@ -46,8 +47,16 @@ function createIdentityService({ documentObj, getSsrState }: IdentityDeps) {
 
   function currentUserUid(): string | null {
     if (resolved) return uid;
+    // 同一个微任务内（例如单页解析 10~120 条评论的同步循环）页面登录态不可能变化，
+    // 复用本次负结果避免反复全文档扫描；微任务结束后立即重置以支持后续异步重试。
+    if (nullCachedInTick) return null;
     uid = fromPageState() || fromUserMenu();
-    if (uid) resolved = true;
+    if (uid) {
+      resolved = true;
+    } else {
+      nullCachedInTick = true;
+      queueMicrotask(() => { nullCachedInTick = false; });
+    }
     return uid;
   }
 
