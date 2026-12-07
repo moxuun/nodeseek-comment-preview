@@ -20,7 +20,9 @@ const PAGE_CONCURRENCY = 3;
 // 分页请求之间的最小起始间隔，同时也是被限流后退避的下限。
 const PAGE_REQUEST_GAP = 200;
 const HTML_CACHE_TTL = 30_000;
-const HTML_CACHE_MAX_ENTRIES = 16;
+// 与 MAX_PAGE(50) 对齐：避免 25/50 页长帖刚读完就把前几页从 LRU 挤出，导致短时间内重开预览退化成重新抓网。
+// 内存仍由下方 HTML_CACHE_MAX_BYTES（4 MB）严格封顶，且不缓存 Document。
+const HTML_CACHE_MAX_ENTRIES = 64;
 const HTML_CACHE_MAX_BYTES = 4_000_000;
 const HTML_CACHE_ITEM_MAX_BYTES = 512_000;
 const STYLE_ID = `${PREFIX}-style`;

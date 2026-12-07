@@ -96,9 +96,9 @@ function createHttpClient({
     const key = String(postId ?? '');
     if (!key) return;
     postCacheGenerations.set(key, postCacheGeneration(key) + 1);
-    Array.from(htmlCache.entries()).forEach(([entryKey, entry]) => {
+    for (const [entryKey, entry] of htmlCache) {
       if (entry.postId === key) removeCacheEntry(entryKey);
-    });
+    }
   }
 
   function readCachedHtml(url: URL): { html: string; url: URL | null } | null {
