@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nodeseek楼中楼预览
 // @namespace    https://www.nodeseek.com/
-// @version      0.5.113
+// @version      0.5.114
 // @author       moxuun
 // @description  楼中楼、虚拟楼层流、原版评论布局、ANSI 代码块和标签页渲染、代码块复制、更窄灰色边缘、帖子回复、分页并发加载、图片灯箱和 V2Next 式预览刷新/滚动控制。
 // @license      MIT
@@ -7735,7 +7735,6 @@
       .xns-lightbox-open { left:16px; bottom:16px; }
       .xns-lightbox-close:hover, .xns-lightbox-open:hover, .xns-lightbox-close:focus-visible, .xns-lightbox-open:focus-visible { border-color:rgba(255,255,255,.4); background:rgba(255,255,255,.18); outline:none; }
       .dark-layout .xns-preview-post, .dark-layout .xns-preview-thread > .content-item { color:var(--xns-text); background:var(--xns-surface); }
-      .dark-layout .xns-preview-content a:not(.floor-link):not(.menu-item), .dark-layout .xns-preview-thread a:not(.floor-link):not(.menu-item) { color:#6cb6ff; }
       .dark-layout .xns-preview-content .vote-panel .vote-stat { background:var(--xns-surface); }
       .dark-layout .xns-preview-composer { background:var(--xns-surface-muted); }
       .dark-layout .xns-preview-composer-host > .xns-preview-composer { background:transparent; }

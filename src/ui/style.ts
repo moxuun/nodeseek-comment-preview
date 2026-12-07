@@ -182,7 +182,6 @@ function installStyle(): void {
       .xns-lightbox-open { left:16px; bottom:16px; }
       .xns-lightbox-close:hover, .xns-lightbox-open:hover, .xns-lightbox-close:focus-visible, .xns-lightbox-open:focus-visible { border-color:rgba(255,255,255,.4); background:rgba(255,255,255,.18); outline:none; }
       .dark-layout .xns-preview-post, .dark-layout .xns-preview-thread > .content-item { color:var(--xns-text); background:var(--xns-surface); }
-      .dark-layout .xns-preview-content a:not(.floor-link):not(.menu-item), .dark-layout .xns-preview-thread a:not(.floor-link):not(.menu-item) { color:#6cb6ff; }
       .dark-layout .xns-preview-content .vote-panel .vote-stat { background:var(--xns-surface); }
       .dark-layout .xns-preview-composer { background:var(--xns-surface-muted); }
       .dark-layout .xns-preview-composer-host > .xns-preview-composer { background:transparent; }
