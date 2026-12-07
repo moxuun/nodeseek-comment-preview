@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nodeseek楼中楼预览
 // @namespace    https://www.nodeseek.com/
-// @version      0.5.112
+// @version      0.5.113
 // @author       moxuun
 // @description  楼中楼、虚拟楼层流、原版评论布局、ANSI 代码块和标签页渲染、代码块复制、更窄灰色边缘、帖子回复、分页并发加载、图片灯箱和 V2Next 式预览刷新/滚动控制。
 // @license      MIT
@@ -7437,7 +7437,7 @@
       .xns-modal-body::-webkit-scrollbar-thumb:hover { background:var(--xns-scroll-thumb-hover); }
       .xns-preview-composer-host { flex:0 0 auto; padding:0 20px; border-bottom:1px solid var(--xns-divider); background:var(--xns-surface-muted); }
       .xns-preview-composer-host[hidden] { display:none; }
-      .xns-preview-composer-host > .xns-preview-composer { margin:0; padding:12px 0; border-top:0; }
+      .xns-preview-composer-host > .xns-preview-composer { margin:0; padding:12px 0; border:0; border-radius:0; background:transparent; }
       .xns-modal-body img { max-width:100%; height:auto; border-radius:6px; }
       .xns-preview-scroll-btns { position:absolute; top:50%; right:12px; bottom:auto; display:flex; flex-direction:column; gap:8px; z-index:3; transform:translateY(-50%); transition:opacity .25s ease; pointer-events:none; }
       .xns-scroll-btn { position:relative; box-sizing:border-box !important; width:36px !important; min-width:36px !important; max-width:36px !important; height:36px !important; min-height:36px !important; max-height:36px !important; flex:0 0 36px; padding:0 !important; border:1px solid var(--xns-divider); border-radius:50%; color:var(--xns-muted); background:var(--xns-toolbar-bg); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); display:flex; align-items:center; justify-content:center; cursor:pointer; box-shadow:var(--xns-float-shadow); opacity:.92; line-height:1; transition:transform .16s ease,opacity .2s ease,border-color .15s ease,color .15s ease,background-color .15s ease; pointer-events:auto; }
@@ -7472,9 +7472,9 @@
       .xns-settings-form { display:grid; gap:14px; }
       .xns-settings-field { display:grid; grid-template-columns:minmax(112px,1fr) minmax(160px,1.45fr); align-items:center; gap:5px 14px; }
       .xns-settings-label { color:var(--xns-text); font-size:13px; font-weight:600; }
-      .xns-settings-field select { min-width:0; height:34px; padding:0 10px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); font:inherit; cursor:pointer; transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease; }
+      .xns-settings-field select { min-width:0; height:34px; padding:0 10px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); font:inherit; cursor:pointer; transition:border-color .15s ease,background-color .15s ease; }
       .xns-settings-field select:hover { border-color:var(--xns-card-hover-border); }
-      .xns-settings-field select:focus-visible { border-color:var(--xns-accent-strong); box-shadow:0 0 0 3px var(--xns-focus-ring); outline:none; }
+      .xns-settings-field select:focus-visible { border-color:var(--xns-text); outline:none; }
       .xns-settings-note { grid-column:2; color:var(--xns-muted); font-size:11.5px; line-height:1.35; }
       .xns-settings-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; padding-top:14px; border-top:1px solid var(--xns-divider); }
       .xns-settings-actions button { height:34px; padding:0 14px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); cursor:pointer; font:500 13px/1 var(--xns-font-sans); transition:border-color .15s ease,color .15s ease,background-color .15s ease,transform .1s ease; }
@@ -7686,8 +7686,8 @@
       .xns-action-state { font-size:11px; }
       .xns-preview-composer { margin-top:10px; padding:12px; border:1px solid var(--xns-divider); border-radius:10px; background:var(--xns-surface); }
       .xns-preview-composer-title { margin:0 0 8px; font-size:13.5px; font-weight:600; color:var(--xns-text); }
-      .xns-preview-composer textarea { display:block; box-sizing:border-box; width:100%; min-height:96px; resize:vertical; padding:9px 11px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); font:13.5px/1.55 var(--xns-font-sans); transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease; }
-      .xns-preview-composer textarea:focus { border-color:var(--xns-accent-strong); background:var(--xns-surface); box-shadow:0 0 0 3px var(--xns-focus-ring); outline:none; }
+      .xns-preview-composer textarea { display:block; box-sizing:border-box; width:100%; min-height:96px; resize:vertical; padding:9px 11px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); font:13.5px/1.55 var(--xns-font-sans); transition:border-color .15s ease,background-color .15s ease; }
+      .xns-preview-composer textarea:focus { border-color:var(--xns-card-hover-border); background:var(--xns-surface); box-shadow:none; outline:none; }
       .xns-preview-composer-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:10px; }
       .xns-preview-composer button, .xns-preview-composer a { display:inline-flex; align-items:center; justify-content:center; height:32px; padding:0 12px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); cursor:pointer; text-decoration:none; font:500 12.5px/1 var(--xns-font-sans); transition:border-color .15s ease,color .15s ease,background-color .15s ease,transform .1s ease; }
       .xns-preview-composer-actions > button:first-child { border-color:transparent; color:#fff; background:var(--xns-accent-strong); font-weight:600; }
@@ -7738,6 +7738,7 @@
       .dark-layout .xns-preview-content a:not(.floor-link):not(.menu-item), .dark-layout .xns-preview-thread a:not(.floor-link):not(.menu-item) { color:#6cb6ff; }
       .dark-layout .xns-preview-content .vote-panel .vote-stat { background:var(--xns-surface); }
       .dark-layout .xns-preview-composer { background:var(--xns-surface-muted); }
+      .dark-layout .xns-preview-composer-host > .xns-preview-composer { background:transparent; }
       .dark-layout .xns-preview-composer textarea { color:var(--xns-text); background:var(--xns-surface); }
       /* #2f2f2f = 官方暗色 --body-bg / --tab-active-bg（下面几处按下态沿用）。 */
       .dark-layout .xns-preview-content .xns-ansi-fg-black { color:var(--xns-code-text); } .dark-layout .xns-preview-content .xns-ansi-fg-white { color:#272727; }

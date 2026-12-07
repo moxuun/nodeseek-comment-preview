@@ -133,8 +133,8 @@ function installStyle(): void {
       .xns-action-state { font-size:11px; }
       .xns-preview-composer { margin-top:10px; padding:12px; border:1px solid var(--xns-divider); border-radius:10px; background:var(--xns-surface); }
       .xns-preview-composer-title { margin:0 0 8px; font-size:13.5px; font-weight:600; color:var(--xns-text); }
-      .xns-preview-composer textarea { display:block; box-sizing:border-box; width:100%; min-height:96px; resize:vertical; padding:9px 11px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); font:13.5px/1.55 var(--xns-font-sans); transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease; }
-      .xns-preview-composer textarea:focus { border-color:var(--xns-accent-strong); background:var(--xns-surface); box-shadow:0 0 0 3px var(--xns-focus-ring); outline:none; }
+      .xns-preview-composer textarea { display:block; box-sizing:border-box; width:100%; min-height:96px; resize:vertical; padding:9px 11px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); font:13.5px/1.55 var(--xns-font-sans); transition:border-color .15s ease,background-color .15s ease; }
+      .xns-preview-composer textarea:focus { border-color:var(--xns-card-hover-border); background:var(--xns-surface); box-shadow:none; outline:none; }
       .xns-preview-composer-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:10px; }
       .xns-preview-composer button, .xns-preview-composer a { display:inline-flex; align-items:center; justify-content:center; height:32px; padding:0 12px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); cursor:pointer; text-decoration:none; font:500 12.5px/1 var(--xns-font-sans); transition:border-color .15s ease,color .15s ease,background-color .15s ease,transform .1s ease; }
       .xns-preview-composer-actions > button:first-child { border-color:transparent; color:#fff; background:var(--xns-accent-strong); font-weight:600; }
@@ -185,6 +185,7 @@ function installStyle(): void {
       .dark-layout .xns-preview-content a:not(.floor-link):not(.menu-item), .dark-layout .xns-preview-thread a:not(.floor-link):not(.menu-item) { color:#6cb6ff; }
       .dark-layout .xns-preview-content .vote-panel .vote-stat { background:var(--xns-surface); }
       .dark-layout .xns-preview-composer { background:var(--xns-surface-muted); }
+      .dark-layout .xns-preview-composer-host > .xns-preview-composer { background:transparent; }
       .dark-layout .xns-preview-composer textarea { color:var(--xns-text); background:var(--xns-surface); }
       /* #2f2f2f = 官方暗色 --body-bg / --tab-active-bg（下面几处按下态沿用）。 */
       .dark-layout .xns-preview-content .xns-ansi-fg-black { color:var(--xns-code-text); } .dark-layout .xns-preview-content .xns-ansi-fg-white { color:#272727; }

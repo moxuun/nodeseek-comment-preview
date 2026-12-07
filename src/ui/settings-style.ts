@@ -9,9 +9,9 @@ const XNS_SETTINGS_STYLES = `
       .xns-settings-form { display:grid; gap:14px; }
       .xns-settings-field { display:grid; grid-template-columns:minmax(112px,1fr) minmax(160px,1.45fr); align-items:center; gap:5px 14px; }
       .xns-settings-label { color:var(--xns-text); font-size:13px; font-weight:600; }
-      .xns-settings-field select { min-width:0; height:34px; padding:0 10px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); font:inherit; cursor:pointer; transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease; }
+      .xns-settings-field select { min-width:0; height:34px; padding:0 10px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); font:inherit; cursor:pointer; transition:border-color .15s ease,background-color .15s ease; }
       .xns-settings-field select:hover { border-color:var(--xns-card-hover-border); }
-      .xns-settings-field select:focus-visible { border-color:var(--xns-accent-strong); box-shadow:0 0 0 3px var(--xns-focus-ring); outline:none; }
+      .xns-settings-field select:focus-visible { border-color:var(--xns-text); outline:none; }
       .xns-settings-note { grid-column:2; color:var(--xns-muted); font-size:11.5px; line-height:1.35; }
       .xns-settings-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; padding-top:14px; border-top:1px solid var(--xns-divider); }
       .xns-settings-actions button { height:34px; padding:0 14px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); cursor:pointer; font:500 13px/1 var(--xns-font-sans); transition:border-color .15s ease,color .15s ease,background-color .15s ease,transform .1s ease; }
