@@ -123,7 +123,8 @@ function createVoteFeature({
     panel.appendChild(title);
     if (hasVoteResults(vote)) {
       panel.appendChild(buildVoteResults(vote));
-      panel.appendChild(createElement('div', 'xns-vote-note', `nsapp://vote?id=${vote.id}${vote.isPublic ? ' (公开投票)' : ''}${vote.locked ? ' · 已结束' : ''}`));
+      const noteText = [vote.isPublic ? '公开投票' : '', vote.locked ? '已结束' : ''].filter(Boolean).join(' · ');
+      if (noteText) panel.appendChild(createElement('div', 'xns-vote-note', noteText));
       return panel;
     }
     const single = vote.multiple !== true;
@@ -148,7 +149,7 @@ function createVoteFeature({
     if (vote.locked) submit.setAttribute('disabled', '');
     buttons.appendChild(submit);
     panel.appendChild(buttons);
-    panel.appendChild(createElement('div', 'xns-vote-note', `nsapp://vote?id=${vote.id}${vote.isPublic ? ' (公开投票)' : ''}`));
+    if (vote.isPublic) panel.appendChild(createElement('div', 'xns-vote-note', '公开投票'));
     return panel;
   }
 

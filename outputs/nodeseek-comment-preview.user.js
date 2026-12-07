@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nodeseek楼中楼预览
 // @namespace    https://www.nodeseek.com/
-// @version      0.5.114
+// @version      0.5.115
 // @author       moxuun
 // @description  楼中楼、虚拟楼层流、原版评论布局、ANSI 代码块和标签页渲染、代码块复制、更窄灰色边缘、帖子回复、分页并发加载、图片灯箱和 V2Next 式预览刷新/滚动控制。
 // @license      MIT
@@ -2104,7 +2104,8 @@
 			panel.appendChild(title);
 			if (hasVoteResults(vote)) {
 				panel.appendChild(buildVoteResults(vote));
-				panel.appendChild(createElement("div", "xns-vote-note", `nsapp://vote?id=${vote.id}${vote.isPublic ? " (公开投票)" : ""}${vote.locked ? " · 已结束" : ""}`));
+				const noteText = [vote.isPublic ? "公开投票" : "", vote.locked ? "已结束" : ""].filter(Boolean).join(" · ");
+				if (noteText) panel.appendChild(createElement("div", "xns-vote-note", noteText));
 				return panel;
 			}
 			const single = vote.multiple !== true;
@@ -2129,7 +2130,7 @@
 			if (vote.locked) submit.setAttribute("disabled", "");
 			buttons.appendChild(submit);
 			panel.appendChild(buttons);
-			panel.appendChild(createElement("div", "xns-vote-note", `nsapp://vote?id=${vote.id}${vote.isPublic ? " (公开投票)" : ""}`));
+			if (vote.isPublic) panel.appendChild(createElement("div", "xns-vote-note", "公开投票"));
 			return panel;
 		}
 		function mountVotePanel(link, data) {
@@ -6455,31 +6456,6 @@
 			if (!info) return url;
 			return buildPostUrl(info.postId, 1) || url;
 		}
-		function getPreviewHeaderMeta(parsed) {
-			const textOf = (node) => node?.textContent?.trim().replace(/\s+/g, " ").slice(0, 120) || "";
-			const post = qs(parsed, ".nsk-post") || parsed;
-			return {
-				node: textOf(qs(post, "[data-node-name], .node-name, .node-title, .category-name")) || textOf(qsa(post, "a[href*=\"/node/\"], a[href*=\"/category/\"]").find((link) => textOf(link))),
-				author: textOf(qs(post, ".nsk-content-meta-info a.author-name, .nsk-content-meta-info a[href*=\"/space/\"], a.author-name")),
-				time: textOf(qs(post, ".nsk-content-meta-info time, .nsk-content-meta-info [datetime], time[datetime]")),
-				replyCount: null
-			};
-		}
-		function updatePreviewHeaderMeta(modal, meta) {
-			if (!modal?.headerMeta) return;
-			const values = {
-				node: meta?.node || "",
-				author: meta?.author || "",
-				time: meta?.time || "",
-				replies: Number.isFinite(meta?.replyCount) ? `${meta?.replyCount} 条回复` : ""
-			};
-			Object.entries(values).forEach(([key, value]) => {
-				const item = modal.headerMeta[key];
-				if (!item) return;
-				item.value.textContent = value;
-				item.item.hidden = !value;
-			});
-		}
 		function renderPreviewSection(section, info, records, options = {}) {
 			const onNodeMounted = options.onNodeMounted;
 			renderPreviewRecords(section, info, records, {
@@ -6500,33 +6476,9 @@
 			modal.totalPages = result.totalPages;
 			modal.pageLimit = result.pageLimit;
 		}
-		function createPreviewHeaderMeta() {
-			const root = createElement("div", "xns-modal-meta");
-			const items = {};
-			[
-				["node", "节点"],
-				["author", "作者"],
-				["time", "时间"],
-				["replies", "回复"]
-			].forEach(([key, label]) => {
-				const item = createElement("span", "xns-modal-meta-item");
-				item.hidden = true;
-				item.append(createElement("span", "xns-modal-meta-label", label), createElement("span", "xns-modal-meta-value"));
-				root.appendChild(item);
-				items[key] = {
-					item,
-					value: item.lastElementChild
-				};
-			});
-			return {
-				root,
-				items
-			};
-		}
 		function buildPreviewContent(url, parsed, options = {}) {
 			const wrapper = createElement("div", "xns-preview-content");
 			const title = qs(parsed, selectors.postTitle)?.textContent?.trim() || "";
-			const headerMeta = getPreviewHeaderMeta(parsed);
 			const info = getPostInfo(url.href);
 			const importedPost = info ? buildPreviewPostNode(parsed, info) : null;
 			if (importedPost) wrapper.appendChild(importedPost);
@@ -6537,12 +6489,10 @@
 			}
 			if (!info) return {
 				title,
-				headerMeta,
 				content: wrapper,
 				hydrate: null
 			};
 			const currentRecords = collectPageRecords(info, parsed, info.page);
-			headerMeta.replyCount = currentRecords.length;
 			const knownPages = getPageNumbers(parsed, info.postId);
 			const hasRemotePages = Array.from(knownPages).some((page) => page !== info.page);
 			const section = createElement("section", "xns-preview-comments");
@@ -6580,7 +6530,6 @@
 			};
 			return {
 				title,
-				headerMeta,
 				content: wrapper,
 				hydrate: loadPreviewRecords(info, parsed, {
 					noStore: options.noStore === true,
@@ -6850,12 +6799,6 @@
 						if (currentModal() === modal && !modal.loading) retryPreviewPages(modal);
 					}
 				});
-				updatePreviewHeaderMeta(modal, {
-					node: modal.headerMeta?.node?.value?.textContent || "",
-					author: modal.headerMeta?.author?.value?.textContent || "",
-					time: modal.headerMeta?.time?.value?.textContent || "",
-					replyCount: modal.previewRecords.length
-				});
 				return true;
 			})().catch(() => false);
 			modal.replySyncPromise = promise;
@@ -6933,12 +6876,6 @@
 					...preview,
 					records: preview.records
 				}, false);
-				updatePreviewHeaderMeta(modal, {
-					node: modal.headerMeta?.node?.value?.textContent || "",
-					author: modal.headerMeta?.author?.value?.textContent || "",
-					time: modal.headerMeta?.time?.value?.textContent || "",
-					replyCount: preview.records.length
-				});
 				return true;
 			} catch (error) {
 				if (isAbortError(error)) return false;
@@ -7010,7 +6947,6 @@
 				}
 				const scrollSnapshot = preserveContent ? capturePreviewScroll(modal.body) : null;
 				modal.title.textContent = preview.title || "NodeSeek 帖子预览";
-				updatePreviewHeaderMeta(modal, preview.headerMeta);
 				destroyVirtualLists(modal.body);
 				clearElement(modal.body);
 				modal.body.appendChild(preview.content);
@@ -7022,10 +6958,6 @@
 					hydratedPreview = await preview.hydrate;
 					if (currentModal() !== modal || modal.loadGeneration !== generation) return false;
 				}
-				updatePreviewHeaderMeta(modal, {
-					...preview.headerMeta,
-					replyCount: hydratedPreview?.records?.length ?? preview.headerMeta?.replyCount
-				});
 				if (hydratedPreview) {
 					modal.previewSeed = parsed;
 					applyPreviewResult(modal, hydratedPreview);
@@ -7071,8 +7003,7 @@
 			const header = createElement("header", "xns-modal-header");
 			const heading = createElement("div", "xns-modal-heading");
 			const title = createElement("h2", "xns-modal-title", "正在加载帖子…");
-			const headerMeta = createPreviewHeaderMeta();
-			heading.append(title, headerMeta.root);
+			heading.appendChild(title);
 			const actions = createElement("div", "xns-modal-actions");
 			const replyPost = createElement("button", "xns-modal-reply", "回复帖子");
 			replyPost.type = "button";
@@ -7120,7 +7051,6 @@
 				postId: getPostInfo(fetchUrl.href)?.postId || "",
 				composer: null,
 				scrollCleanup,
-				headerMeta: headerMeta.items,
 				loading: false,
 				loadGeneration: 0,
 				requestController: null,
@@ -7399,14 +7329,9 @@
       @keyframes xns-spin { to { transform:rotate(360deg); } }
       .xns-overlay { position:fixed; z-index:2147483000; inset:0; display:flex; align-items:center; justify-content:center; padding:clamp(12px,2.4vh,26px) clamp(20px,4.5vw,96px); background:var(--xns-backdrop); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); animation:xns-fade-in .15s ease-out; }
       .xns-modal { position:relative; display:flex; flex-direction:column; width:min(1040px,100%); height:100%; max-height:100%; overflow:hidden; border-radius:14px; color:var(--xns-text); background:var(--xns-surface); box-shadow:var(--xns-modal-shadow); font-family:var(--xns-font-sans); animation:xns-modal-in .18s cubic-bezier(.16,1,.3,1); }
-      .xns-modal-header { display:flex; align-items:center; gap:16px; padding:14px 20px 12px; border-bottom:1px solid var(--xns-divider); }
+      .xns-modal-header { display:flex; align-items:center; gap:16px; padding:12px 20px; border-bottom:1px solid var(--xns-divider); }
       .xns-modal-heading { flex:1; min-width:0; }
       .xns-modal-title { min-width:0; overflow:hidden; margin:0; font-size:17px; font-weight:650; line-height:1.35; letter-spacing:-.015em; text-overflow:ellipsis; white-space:nowrap; }
-      .xns-modal-meta { display:flex; align-items:center; flex-wrap:wrap; gap:5px 8px; margin-top:6px; color:var(--xns-muted); font:11.5px/1.2 var(--xns-font-sans); }
-      .xns-modal-meta-item { display:inline-flex; align-items:center; gap:4px; min-width:0; padding:2px 8px; border-radius:999px; background:var(--xns-accent-soft); }
-      .xns-modal-meta-item[hidden] { display:none; }
-      .xns-modal-meta-label { color:var(--xns-subtle); }
-      .xns-modal-meta-value { max-width:22em; overflow:hidden; color:var(--xns-text); font-weight:500; text-overflow:ellipsis; white-space:nowrap; }
       .xns-modal-actions { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
       .xns-modal-actions .xns-modal-tool { margin-left:0; }
       .xns-modal-header a, .xns-modal-header .xns-modal-reply, .xns-modal-close { display:inline-flex; align-items:center; justify-content:center; height:30px; padding:0 11px; border:1px solid var(--xns-divider); border-radius:8px; color:var(--xns-text); background:var(--xns-surface-muted); cursor:pointer; text-decoration:none; font:500 12px/1 var(--xns-font-sans); transition:background-color .15s ease,border-color .15s ease,color .15s ease,transform .1s ease; }
@@ -7448,8 +7373,6 @@
       .xns-scroll-btn.hidden { opacity:0; pointer-events:none; }
       .xns-scroll-btn.xns-action-pending { opacity:.45; pointer-events:none; }
       .dark-layout .xns-modal { color:var(--xns-text); background:var(--xns-surface-muted); }
-      .dark-layout .xns-modal-meta { color:var(--xns-muted); }
-      .dark-layout .xns-modal-meta-label { color:var(--xns-subtle); }
       .dark-layout .xns-modal-header a, .dark-layout .xns-modal-close { background:var(--xns-surface); }
       .dark-layout .xns-modal-header .xns-modal-reply { color:var(--xns-accent); }
       .dark-layout .xns-modal-toolbar { color:var(--xns-muted); background:var(--xns-surface); }

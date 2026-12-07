@@ -18,20 +18,6 @@ import type { RenderRecordsOptions } from './renderer.js';
 
 // 预览控制器：负责弹窗生命周期、刷新和滚动位置恢复。
 
-/** 弹窗头部元信息字段。 */
-interface PreviewHeaderFields {
-  node?: string;
-  author?: string;
-  time?: string;
-  replyCount?: number | null;
-}
-
-/** 弹窗头部元信息 DOM 项。 */
-interface PreviewHeaderMetaItem {
-  item: HTMLElement;
-  value: Element;
-}
-
 /** 弹窗状态（写入 state.modal，其他模块按需取字段）。 */
 interface PreviewModalState {
   overlay: HTMLElement;
@@ -44,7 +30,6 @@ interface PreviewModalState {
   postId: string;
   composer: HTMLElement | null;
   scrollCleanup: (() => void) | null;
-  headerMeta: Record<string, PreviewHeaderMetaItem>;
   loading: boolean;
   loadGeneration: number;
   requestController: { abort: () => void } | null;
@@ -184,32 +169,6 @@ function createPreviewController({
     return buildPostUrl(info.postId, 1) || url;
   }
 
-  function getPreviewHeaderMeta(parsed: Document): PreviewHeaderFields {
-    const textOf = (node: Element | null | undefined): string => node?.textContent?.trim().replace(/\s+/g, ' ').slice(0, 120) || '';
-    const post = qs(parsed, '.nsk-post') || parsed;
-    const nodeName = textOf(qs(post, '[data-node-name], .node-name, .node-title, .category-name'))
-      || textOf(qsa(post, 'a[href*="/node/"], a[href*="/category/"]').find((link) => textOf(link)));
-    const author = textOf(qs(post, '.nsk-content-meta-info a.author-name, .nsk-content-meta-info a[href*="/space/"], a.author-name'));
-    const time = textOf(qs(post, '.nsk-content-meta-info time, .nsk-content-meta-info [datetime], time[datetime]'));
-    return { node: nodeName, author, time, replyCount: null };
-  }
-
-  function updatePreviewHeaderMeta(modal: PreviewModalState | null | undefined, meta?: PreviewHeaderFields | null): void {
-    if (!modal?.headerMeta) return;
-    const values: Record<string, string> = {
-      node: meta?.node || '',
-      author: meta?.author || '',
-      time: meta?.time || '',
-      replies: Number.isFinite(meta?.replyCount) ? `${meta?.replyCount} 条回复` : '',
-    };
-    Object.entries(values).forEach(([key, value]) => {
-      const item = modal.headerMeta[key];
-      if (!item) return;
-      item.value.textContent = value;
-      item.item.hidden = !value;
-    });
-  }
-
   function renderPreviewSection(
     section: Element,
     info: Parameters<typeof renderPreviewRecords>[1],
@@ -237,19 +196,6 @@ function createPreviewController({
     modal.pageLimit = result.pageLimit;
   }
 
-  function createPreviewHeaderMeta(): { root: HTMLElement; items: Record<string, PreviewHeaderMetaItem> } {
-    const root = createElement('div', 'xns-modal-meta');
-    const items: Record<string, PreviewHeaderMetaItem> = {};
-    [['node', '节点'], ['author', '作者'], ['time', '时间'], ['replies', '回复']].forEach(([key, label]) => {
-      const item = createElement('span', 'xns-modal-meta-item');
-      item.hidden = true;
-      item.append(createElement('span', 'xns-modal-meta-label', label), createElement('span', 'xns-modal-meta-value'));
-      root.appendChild(item);
-      items[key] = { item, value: item.lastElementChild as Element };
-    });
-    return { root, items };
-  }
-
   function buildPreviewContent(
     url: URL,
     parsed: Document,
@@ -264,7 +210,6 @@ function createPreviewController({
   ) {
     const wrapper = createElement('div', 'xns-preview-content');
     const title = qs(parsed, selectors.postTitle)?.textContent?.trim() || '';
-    const headerMeta = getPreviewHeaderMeta(parsed);
     const info = getPostInfo(url.href);
     const importedPost = info ? buildPreviewPostNode(parsed, info) : null;
     if (importedPost) wrapper.appendChild(importedPost);
@@ -274,9 +219,8 @@ function createPreviewController({
       if (importedContent) wrapper.appendChild(importedContent);
       else wrapper.appendChild(createElement('p', 'xns-status', '没有找到帖子正文。'));
     }
-    if (!info) return { title, headerMeta, content: wrapper, hydrate: null };
+    if (!info) return { title, content: wrapper, hydrate: null };
     const currentRecords = collectPageRecords(info, parsed, info.page);
-    headerMeta.replyCount = currentRecords.length;
     const knownPages = getPageNumbers(parsed, info.postId);
     const hasRemotePages = Array.from(knownPages).some((page) => page !== info.page);
     const section = createElement('section', 'xns-preview-comments');
@@ -333,7 +277,7 @@ function createPreviewController({
       }
       return preview;
     });
-    return { title, headerMeta, content: wrapper, hydrate };
+    return { title, content: wrapper, hydrate };
   }
 
   function getPreviewScrollOwners(body: Element): Element[] {
@@ -574,12 +518,6 @@ function createPreviewController({
           },
         });
       }
-      updatePreviewHeaderMeta(modal, {
-        node: modal.headerMeta?.node?.value?.textContent || '',
-        author: modal.headerMeta?.author?.value?.textContent || '',
-        time: modal.headerMeta?.time?.value?.textContent || '',
-        replyCount: modal.previewRecords.length,
-      });
       return true;
     })().catch(() => false);
     modal.replySyncPromise = promise;
@@ -665,12 +603,6 @@ function createPreviewController({
       if (currentModal() !== modal) return false;
       applyPreviewResult(modal, preview);
       renderProgress({ ...preview, records: preview.records }, false);
-      updatePreviewHeaderMeta(modal, {
-        node: modal.headerMeta?.node?.value?.textContent || '',
-        author: modal.headerMeta?.author?.value?.textContent || '',
-        time: modal.headerMeta?.time?.value?.textContent || '',
-        replyCount: preview.records.length,
-      });
       return true;
     } catch (error) {
       if (isAbortError(error)) return false;
@@ -746,7 +678,6 @@ function createPreviewController({
       }
       const scrollSnapshot = preserveContent ? capturePreviewScroll(modal.body) : null;
       modal.title.textContent = preview.title || 'NodeSeek 帖子预览';
-      updatePreviewHeaderMeta(modal, preview.headerMeta);
       // 正文整体换新：先销毁旧列表的虚拟化实例，否则它的监听与 observer 会留在 modal.body 上累积。
       destroyVirtualLists(modal.body);
       clearElement(modal.body);
@@ -760,10 +691,6 @@ function createPreviewController({
         hydratedPreview = await preview.hydrate;
         if (currentModal() !== modal || modal.loadGeneration !== generation) return false;
       }
-      updatePreviewHeaderMeta(modal, {
-        ...preview.headerMeta,
-        replyCount: hydratedPreview?.records?.length ?? preview.headerMeta?.replyCount,
-      });
       if (hydratedPreview) {
         modal.previewSeed = parsed;
         applyPreviewResult(modal, hydratedPreview);
@@ -809,8 +736,7 @@ function createPreviewController({
     const header = createElement('header', 'xns-modal-header');
     const heading = createElement('div', 'xns-modal-heading');
     const title = createElement('h2', 'xns-modal-title', '正在加载帖子…');
-    const headerMeta = createPreviewHeaderMeta();
-    heading.append(title, headerMeta.root);
+    heading.appendChild(title);
     const actions = createElement('div', 'xns-modal-actions');
     const replyPost = createElement('button', 'xns-modal-reply', '回复帖子') as HTMLButtonElement;
     replyPost.type = 'button';
@@ -851,7 +777,7 @@ function createPreviewController({
     const modalState: PreviewModalState = {
       overlay, dialog, body, composerHost, title, url: fetchUrl, fallbackLink: fallbackLink || null,
       postId: getPostInfo(fetchUrl.href)?.postId || '', composer: null, scrollCleanup,
-      headerMeta: headerMeta.items, loading: false, loadGeneration: 0, requestController: null,
+      loading: false, loadGeneration: 0, requestController: null,
       replySyncController: null, replySyncPromise: null, replySyncing: false, pendingReplySync: false,
       toolbarStatus, previewSeed: null, previewRecords: [], loadedPages: 0, failedPages: [],
       challengePages: [], truncated: false, totalPages: null, pageLimit: maxPage,
