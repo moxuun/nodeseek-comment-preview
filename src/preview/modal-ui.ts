@@ -106,25 +106,35 @@ function createPreviewModalUi({ windowObj, documentObj, state, createElement, cl
     bottom.addEventListener('click', () => scrollTo('bottom'));
     group.append(top, bottom);
     dialog.appendChild(group);
+    let updateFrame = 0;
     const update = (): void => {
+      updateFrame = 0;
       const distanceFromBottom = body.scrollHeight - (body.scrollTop + body.clientHeight);
       top.classList.toggle('hidden', body.scrollTop <= 300);
       bottom.classList.toggle('hidden', distanceFromBottom <= 300);
     };
+    const scheduleUpdate = (): void => {
+      if (updateFrame) return;
+      updateFrame = windowObj.requestAnimationFrame(update);
+    };
     const cleanup = (): void => {
-      body.removeEventListener('scroll', update);
-      windowObj.removeEventListener('resize', update);
+      if (updateFrame) {
+        windowObj.cancelAnimationFrame(updateFrame);
+        updateFrame = 0;
+      }
+      body.removeEventListener('scroll', scheduleUpdate);
+      windowObj.removeEventListener('resize', scheduleUpdate);
       mutationObserver?.disconnect();
       resizeObserver?.disconnect();
       group.remove();
     };
-    const mutationObserver = windowObj.MutationObserver ? new windowObj.MutationObserver(update) : null;
-    const resizeObserver = windowObj.ResizeObserver ? new windowObj.ResizeObserver(update) : null;
-    body.addEventListener('scroll', update, { passive: true });
-    windowObj.addEventListener('resize', update, { passive: true });
+    const mutationObserver = windowObj.MutationObserver ? new windowObj.MutationObserver(scheduleUpdate) : null;
+    const resizeObserver = windowObj.ResizeObserver ? new windowObj.ResizeObserver(scheduleUpdate) : null;
+    body.addEventListener('scroll', scheduleUpdate, { passive: true });
+    windowObj.addEventListener('resize', scheduleUpdate, { passive: true });
     mutationObserver?.observe(body, { childList: true, subtree: true });
     resizeObserver?.observe(body);
-    windowObj.setTimeout(update, 0);
+    scheduleUpdate();
     update();
     return cleanup;
   }

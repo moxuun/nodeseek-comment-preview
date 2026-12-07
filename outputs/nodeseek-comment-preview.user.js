@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nodeseek楼中楼预览
 // @namespace    https://www.nodeseek.com/
-// @version      0.5.106
+// @version      0.5.107
 // @author       moxuun
 // @description  楼中楼、虚拟楼层流、原版评论布局、ANSI 代码块和标签页渲染、代码块复制、更窄灰色边缘、帖子回复、分页并发加载、图片灯箱和 V2Next 式预览刷新/滚动控制。
 // @license      MIT
@@ -1295,8 +1295,13 @@
 	var closeImageLightbox = () => xnsPreviewLightbox.closeImageLightbox();
 	var installPreviewImageFallback = (root, options) => xnsPreviewLightbox.installPreviewImageFallback(root, options);
 	function createCommentVirtualizer({ windowObj, documentObj, createElement, estimatedHeight = 150, overscanScreens = 2 }) {
+		const defaultHeight = Math.max(1, Number(estimatedHeight) || 1);
 		let host = null;
 		let entries = [];
+		let entryKeys = [];
+		let itemHeights = new Float64Array(0);
+		let bit = new Float64Array(1);
+		let bitMask = 1;
 		let renderItem = null;
 		let onMount = null;
 		let onUnmount = null;
@@ -1308,29 +1313,66 @@
 		let destroyed = false;
 		let forceIndex = null;
 		const mounted = new Map();
+		const nodeToIndex = new Map();
+		const floorToIndex = new Map();
 		const heights = new Map();
+		const hasVideoNodes = new WeakSet();
+		const spacerPool = [];
+		let cachedMarginRootClass = "";
+		let cachedRootMargin = -1;
+		let cachedChildMargin = -1;
 		const keyOf = (entry) => {
 			const record = entry?.record || entry;
 			return `${record?.postId || ""}:${record?.floor ?? ""}`;
 		};
 		const isWindowViewport = (value) => !value || value === windowObj || value === windowObj.window;
-		function getHeight(index) {
-			return Math.max(1, Number(heights.get(keyOf(entries[index]))) || Number(estimatedHeight) || 1);
+		function rebuildFenwick() {
+			const n = entries.length;
+			itemHeights = new Float64Array(n);
+			bit = new Float64Array(n + 1);
+			for (let i = 0; i < n; i += 1) {
+				const h = Math.max(1, heights.get(entryKeys[i]) || defaultHeight);
+				itemHeights[i] = h;
+				const bitIndex = i + 1;
+				bit[bitIndex] += h;
+				const parent = bitIndex + (bitIndex & -bitIndex);
+				if (parent <= n) bit[parent] += bit[bitIndex];
+			}
+			bitMask = 1;
+			while (bitMask << 1 <= n) bitMask <<= 1;
 		}
-		function sumHeights(start, end) {
+		function updateItemHeight(index, nextHeight) {
+			if (index < 0 || index >= itemHeights.length) return;
+			const clamped = Math.max(1, nextHeight);
+			const delta = clamped - itemHeights[index];
+			if (delta === 0) return;
+			itemHeights[index] = clamped;
+			for (let i = index + 1; i < bit.length; i += i & -i) bit[i] += delta;
+		}
+		function prefixSum(count) {
 			let total = 0;
-			for (let index = Math.max(0, start); index < Math.min(entries.length, end); index += 1) total += getHeight(index);
+			let i = Math.min(entries.length, Math.max(0, count));
+			for (; i > 0; i -= i & -i) total += bit[i];
 			return total;
 		}
+		function sumHeights(start, end) {
+			if (end <= start || entries.length === 0) return 0;
+			return prefixSum(end) - prefixSum(start);
+		}
 		function findIndexAtOffset(offset) {
+			const n = entries.length;
+			if (n === 0) return 0;
 			const target = Math.max(0, Number(offset) || 0);
-			let passed = 0;
-			for (let index = 0; index < entries.length; index += 1) {
-				const next = passed + getHeight(index);
-				if (target < next) return index;
-				passed = next;
+			let idx = 0;
+			let acc = 0;
+			for (let step = bitMask; step > 0; step >>= 1) {
+				const next = idx + step;
+				if (next <= n && acc + bit[next] <= target) {
+					acc += bit[next];
+					idx = next;
+				}
 			}
-			return entries.length;
+			return idx;
 		}
 		function resolveViewport() {
 			return (typeof getViewport === "function" ? getViewport() : viewport) || windowObj;
@@ -1365,17 +1407,34 @@
 				height
 			};
 		}
-		function createSpacer(height) {
-			const spacer = createElement("li", "xns-virtual-spacer");
-			spacer.setAttribute("aria-hidden", "true");
-			spacer.style.height = `${Math.max(0, Math.round(height))}px`;
-			return spacer;
+		function acquireSpacer(slot, height) {
+			const px = Math.max(0, Math.round(height));
+			let item = spacerPool[slot];
+			if (!item) {
+				const el = createElement("li", "xns-virtual-spacer");
+				el.setAttribute("aria-hidden", "true");
+				el.style.height = `${px}px`;
+				item = {
+					el,
+					px
+				};
+				spacerPool[slot] = item;
+			} else if (item.px !== px) {
+				item.px = px;
+				item.el.style.height = `${px}px`;
+			}
+			return item.el;
 		}
 		function defaultPinned(node) {
 			if (!node) return false;
 			if (node.hasAttribute("data-xns-pinned")) return true;
-			if (node.querySelector(".xns-preview-composer, [aria-expanded=\"true\"]")) return true;
-			return Array.from(node.querySelectorAll("video")).some((video) => !video.paused);
+			for (let child = node.firstElementChild; child; child = child.nextElementSibling) if (child.classList.contains("xns-preview-composer")) return true;
+			if (node.querySelector("[aria-expanded=\"true\"]")) return true;
+			if (hasVideoNodes.has(node)) {
+				const videos = node.getElementsByTagName("video");
+				for (let i = 0; i < videos.length; i += 1) if (!videos[i].paused) return true;
+			}
+			return false;
 		}
 		function scheduleRender() {
 			if (destroyed || frame) return;
@@ -1384,28 +1443,51 @@
 				renderWindow();
 			});
 		}
-		function measureNode(node) {
-			if (!node?.getBoundingClientRect) return 0;
-			let height = node.getBoundingClientRect().height;
+		function getVerticalMargin(node) {
+			const rootClass = documentObj.documentElement?.className || "";
+			if (rootClass !== cachedMarginRootClass) {
+				cachedMarginRootClass = rootClass;
+				cachedRootMargin = -1;
+				cachedChildMargin = -1;
+			}
+			const isChild = node.classList.contains("xns-comment-child");
+			const cached = isChild ? cachedChildMargin : cachedRootMargin;
+			if (cached >= 0) return cached;
+			let margin = 0;
 			try {
 				const style = windowObj.getComputedStyle(node);
-				height += Number.parseFloat(style.marginTop) || 0;
-				height += Number.parseFloat(style.marginBottom) || 0;
-			} catch {}
-			return Math.max(1, height);
+				margin = (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0);
+			} catch {
+				return 0;
+			}
+			if (isChild) cachedChildMargin = margin;
+			else cachedRootMargin = margin;
+			return margin;
+		}
+		function measureNode(node, borderBoxHeight) {
+			if (!node) return 0;
+			let height;
+			if (typeof borderBoxHeight === "number" && borderBoxHeight > 0) height = borderBoxHeight;
+			else if (node.getBoundingClientRect) height = node.getBoundingClientRect().height;
+			else return 0;
+			return Math.max(1, height + getVerticalMargin(node));
 		}
 		const resizeObserver = typeof windowObj.ResizeObserver === "function" ? new windowObj.ResizeObserver((observations) => {
 			let changed = false;
-			observations.forEach((observation) => {
-				const index = Array.from(mounted.entries()).find(([, node]) => node === observation.target)?.[0];
-				if (index === void 0) return;
-				const key = keyOf(entries[index]);
-				const height = measureNode(observation.target);
+			for (let i = 0; i < observations.length; i += 1) {
+				const observation = observations[i];
+				const target = observation.target;
+				const index = nodeToIndex.get(target);
+				if (index === void 0) continue;
+				const key = entryKeys[index];
+				const boxHeight = observation.borderBoxSize?.[0]?.blockSize;
+				const height = measureNode(target, boxHeight);
 				if (Math.abs((heights.get(key) || 0) - height) > 1) {
 					heights.set(key, height);
+					updateItemHeight(index, height);
 					changed = true;
 				}
-			});
+			}
 			if (changed) scheduleRender();
 		}) : null;
 		function unmount(index) {
@@ -1413,13 +1495,39 @@
 			if (!node) return;
 			resizeObserver?.unobserve(node);
 			mounted.delete(index);
+			nodeToIndex.delete(node);
 			onUnmount?.(node, entries[index], index);
+		}
+		function reconcileHostChildren(targetChildren) {
+			if (!host) return;
+			const currentChildren = host.childNodes;
+			if (currentChildren.length === targetChildren.length) {
+				let identical = true;
+				for (let i = 0; i < targetChildren.length; i += 1) if (currentChildren[i] !== targetChildren[i]) {
+					identical = false;
+					break;
+				}
+				if (identical) return;
+			}
+			const targetSet = new Set(targetChildren);
+			let child = host.firstChild;
+			while (child) {
+				const next = child.nextSibling;
+				if (!targetSet.has(child)) host.removeChild(child);
+				child = next;
+			}
+			let cursorNode = host.firstChild;
+			for (let i = 0; i < targetChildren.length; i += 1) {
+				const wanted = targetChildren[i];
+				if (cursorNode === wanted) cursorNode = cursorNode.nextSibling;
+				else host.insertBefore(wanted, cursorNode);
+			}
 		}
 		function renderWindow() {
 			if (destroyed || !host) return;
 			if (!entries.length) {
-				mounted.forEach((_, index) => unmount(index));
-				host.replaceChildren();
+				if (mounted.size > 0) for (const index of Array.from(mounted.keys())) unmount(index);
+				if (host.firstChild) host.replaceChildren();
 				return;
 			}
 			const metrics = getViewportMetrics();
@@ -1429,43 +1537,73 @@
 			if (start >= entries.length) start = Math.max(0, entries.length - 1);
 			end = Math.min(entries.length, Math.max(start + 1, end));
 			const pin = typeof isPinned === "function" ? isPinned : defaultPinned;
-			const desired = new Set();
-			for (let index = start; index < end; index += 1) desired.add(index);
-			if (forceIndex !== null && forceIndex >= 0 && forceIndex < entries.length) desired.add(forceIndex);
+			let extras = null;
+			if (forceIndex !== null && forceIndex >= 0 && forceIndex < entries.length && (forceIndex < start || forceIndex >= end)) extras = [forceIndex];
+			const toUnmount = [];
 			mounted.forEach((node, index) => {
-				if (pin(node, entries[index], index)) desired.add(index);
+				if (index >= start && index < end) return;
+				if (index === forceIndex) return;
+				if (pin(node, entries[index], index)) {
+					if (!extras) extras = [index];
+					else extras.push(index);
+				} else toUnmount.push(index);
 			});
-			mounted.forEach((_, index) => {
-				if (!desired.has(index)) unmount(index);
-			});
+			for (let i = 0; i < toUnmount.length; i += 1) unmount(toUnmount[i]);
+			let desiredList;
+			if (!extras) {
+				const count = end - start;
+				desiredList = new Array(count);
+				for (let i = 0; i < count; i += 1) desiredList[i] = start + i;
+			} else {
+				const desiredSet = new Set(extras);
+				for (let i = start; i < end; i += 1) desiredSet.add(i);
+				desiredList = Array.from(desiredSet).sort((a, b) => a - b);
+			}
 			const newlyMounted = [];
-			Array.from(desired).sort((a, b) => a - b).forEach((index) => {
-				if (mounted.has(index)) return;
+			for (let i = 0; i < desiredList.length; i += 1) {
+				const index = desiredList[i];
+				if (mounted.has(index)) continue;
 				const node = renderItem?.(entries[index], index);
-				if (!node) return;
+				if (!node) continue;
 				mounted.set(index, node);
+				nodeToIndex.set(node, index);
 				newlyMounted.push({
 					index,
 					node
 				});
-			});
-			const fragment = documentObj.createDocumentFragment();
+			}
+			const targetChildren = [];
+			let spacerSlot = 0;
 			let cursor = 0;
-			Array.from(desired).sort((a, b) => a - b).forEach((index) => {
-				if (index > cursor) fragment.appendChild(createSpacer(sumHeights(cursor, index)));
+			for (let i = 0; i < desiredList.length; i += 1) {
+				const index = desiredList[i];
+				if (index > cursor) {
+					targetChildren.push(acquireSpacer(spacerSlot, sumHeights(cursor, index)));
+					spacerSlot += 1;
+				}
 				const node = mounted.get(index);
-				if (node) fragment.appendChild(node);
+				if (node) targetChildren.push(node);
 				cursor = index + 1;
-			});
-			if (cursor < entries.length) fragment.appendChild(createSpacer(sumHeights(cursor, entries.length)));
-			host.replaceChildren(fragment);
-			newlyMounted.forEach(({ index, node }) => {
-				resizeObserver?.observe(node);
-				onMount?.(node, entries[index], index);
-				const height = measureNode(node);
-				const key = keyOf(entries[index]);
-				if (Math.abs((heights.get(key) || 0) - height) > 1) heights.set(key, height);
-			});
+			}
+			if (cursor < entries.length) targetChildren.push(acquireSpacer(spacerSlot, sumHeights(cursor, entries.length)));
+			reconcileHostChildren(targetChildren);
+			if (newlyMounted.length > 0) {
+				for (let i = 0; i < newlyMounted.length; i += 1) {
+					const { index, node } = newlyMounted[i];
+					resizeObserver?.observe(node);
+					onMount?.(node, entries[index], index);
+					if (node.getElementsByTagName("video").length > 0) hasVideoNodes.add(node);
+				}
+				if (!resizeObserver) for (let i = 0; i < newlyMounted.length; i += 1) {
+					const { index, node } = newlyMounted[i];
+					const height = measureNode(node);
+					const key = entryKeys[index];
+					if (Math.abs((heights.get(key) || 0) - height) > 1) {
+						heights.set(key, height);
+						updateItemHeight(index, height);
+					}
+				}
+			}
 		}
 		function bindViewport(nextViewport) {
 			if (nextViewport === viewport) return;
@@ -1487,17 +1625,37 @@
 			if (typeof options.onUpdate === "function") onUpdate = options.onUpdate;
 			if (typeof options.isPinned === "function") isPinned = options.isPinned;
 			if (typeof options.getViewport === "function") getViewport = options.getViewport;
-			const normalized = Array.isArray(nextEntries) ? nextEntries.map((entry, index) => ({
-				...entry,
-				index
-			})) : [];
-			const nextKeys = new Set(normalized.map((entry) => keyOf(entry)));
+			const rawList = Array.isArray(nextEntries) ? nextEntries : [];
+			const n = rawList.length;
+			const normalized = new Array(n);
+			const nextEntryKeys = new Array(n);
+			const nextKeys = new Set();
+			floorToIndex.clear();
+			for (let index = 0; index < n; index += 1) {
+				const item = {
+					...rawList[index],
+					index
+				};
+				normalized[index] = item;
+				const key = keyOf(item);
+				nextEntryKeys[index] = key;
+				nextKeys.add(key);
+				const floor = item.record?.floor;
+				if (floor !== void 0 && floor !== null) {
+					const floorKey = String(floor);
+					if (!floorToIndex.has(floorKey)) floorToIndex.set(floorKey, index);
+				}
+			}
+			const staleIndices = [];
 			mounted.forEach((_, index) => {
-				const oldKey = keyOf(entries[index]);
-				const nextKey = keyOf(normalized[index]);
-				if (!nextKeys.has(oldKey) || oldKey !== nextKey) unmount(index);
+				const oldKey = entryKeys[index];
+				const nextKey = nextEntryKeys[index];
+				if (!nextKeys.has(oldKey) || oldKey !== nextKey) staleIndices.push(index);
 			});
+			for (let i = 0; i < staleIndices.length; i += 1) unmount(staleIndices[i]);
 			entries = normalized;
+			entryKeys = nextEntryKeys;
+			rebuildFenwick();
 			mounted.forEach((node, index) => onUpdate?.(node, entries[index], index));
 			host?.classList.add("xns-virtual-list");
 			host?.setAttribute("data-xns-virtual-count", String(entries.length));
@@ -1539,8 +1697,8 @@
 			return mounted.get(index) || null;
 		}
 		function scrollToFloor(floor) {
-			const index = entries.findIndex((entry) => String(entry.record?.floor) === String(floor));
-			return index < 0 ? null : scrollToIndex(index, "auto");
+			const index = floorToIndex.get(String(floor));
+			return index === void 0 ? null : scrollToIndex(index, "auto");
 		}
 		function destroy() {
 			if (destroyed) return;
@@ -1552,8 +1710,11 @@
 				viewport.removeEventListener("error", scheduleRender, true);
 			}
 			resizeObserver?.disconnect();
-			mounted.forEach((_, index) => unmount(index));
+			for (const index of Array.from(mounted.keys())) unmount(index);
 			mounted.clear();
+			nodeToIndex.clear();
+			floorToIndex.clear();
+			spacerPool.length = 0;
 			if (host?.__xnsVirtualizer === api) delete host.__xnsVirtualizer;
 			host?.classList.remove("xns-virtual-list");
 			host?.removeAttribute("data-xns-virtual-count");
@@ -1663,28 +1824,38 @@
 			bottom.addEventListener("click", () => scrollTo("bottom"));
 			group.append(top, bottom);
 			dialog.appendChild(group);
+			let updateFrame = 0;
 			const update = () => {
+				updateFrame = 0;
 				const distanceFromBottom = body.scrollHeight - (body.scrollTop + body.clientHeight);
 				top.classList.toggle("hidden", body.scrollTop <= 300);
 				bottom.classList.toggle("hidden", distanceFromBottom <= 300);
 			};
+			const scheduleUpdate = () => {
+				if (updateFrame) return;
+				updateFrame = windowObj.requestAnimationFrame(update);
+			};
 			const cleanup = () => {
-				body.removeEventListener("scroll", update);
-				windowObj.removeEventListener("resize", update);
+				if (updateFrame) {
+					windowObj.cancelAnimationFrame(updateFrame);
+					updateFrame = 0;
+				}
+				body.removeEventListener("scroll", scheduleUpdate);
+				windowObj.removeEventListener("resize", scheduleUpdate);
 				mutationObserver?.disconnect();
 				resizeObserver?.disconnect();
 				group.remove();
 			};
-			const mutationObserver = windowObj.MutationObserver ? new windowObj.MutationObserver(update) : null;
-			const resizeObserver = windowObj.ResizeObserver ? new windowObj.ResizeObserver(update) : null;
-			body.addEventListener("scroll", update, { passive: true });
-			windowObj.addEventListener("resize", update, { passive: true });
+			const mutationObserver = windowObj.MutationObserver ? new windowObj.MutationObserver(scheduleUpdate) : null;
+			const resizeObserver = windowObj.ResizeObserver ? new windowObj.ResizeObserver(scheduleUpdate) : null;
+			body.addEventListener("scroll", scheduleUpdate, { passive: true });
+			windowObj.addEventListener("resize", scheduleUpdate, { passive: true });
 			mutationObserver?.observe(body, {
 				childList: true,
 				subtree: true
 			});
 			resizeObserver?.observe(body);
-			windowObj.setTimeout(update, 0);
+			scheduleUpdate();
 			update();
 			return cleanup;
 		}

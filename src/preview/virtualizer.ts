@@ -54,7 +54,7 @@ interface VirtualizerSetupOptions {
   onUnmount?: MountHook;
   /**
    * `setEntries` 之后仍被复用的已挂载节点：条目的布局信息可能已经变了（例如跨页补全后
-   * 楼层关系线要改），虚拟列表不会重跑 renderItem，这里通知渲染层按新条目重写一遗布局。
+   * 楼层关系线要改），虚拟列表不会重跑 renderItem，这里通知渲染层按新条目重写一遍布局。
    */
   onUpdate?: UpdateHook;
   isPinned?: PinnedHook;
@@ -76,8 +76,14 @@ function createCommentVirtualizer({
   estimatedHeight = 150,
   overscanScreens = 2,
 }: VirtualizerOptions): CommentVirtualizer {
+  const defaultHeight = Math.max(1, Number(estimatedHeight) || 1);
   let host: VirtualizerHost | null = null;
   let entries: CommentVirtualEntry[] = [];
+  let entryKeys: string[] = [];
+  let itemHeights = new Float64Array(0);
+  // Fenwick Tree (Binary Indexed Tree)：让 sumHeights 和 findIndexAtOffset 从 O(N) 降到 O(log N)。
+  let bit = new Float64Array(1);
+  let bitMask = 1;
   let renderItem: RenderItem | null = null;
   let onMount: MountHook | null = null;
   let onUnmount: MountHook | null = null;
@@ -89,7 +95,14 @@ function createCommentVirtualizer({
   let destroyed = false;
   let forceIndex: number | null = null;
   const mounted = new Map<number, HTMLElement>();
+  const nodeToIndex = new Map<HTMLElement, number>();
+  const floorToIndex = new Map<string, number>();
   const heights = new Map<string, number>();
+  const hasVideoNodes = new WeakSet<HTMLElement>();
+  const spacerPool: Array<{ el: HTMLElement; px: number }> = [];
+  let cachedMarginRootClass = '';
+  let cachedRootMargin = -1;
+  let cachedChildMargin = -1;
 
   const keyOf = (entry: CommentVirtualEntry | null | undefined): string => {
     const record = entry?.record || entry;
@@ -99,25 +112,57 @@ function createCommentVirtualizer({
   const isWindowViewport = (value: VirtualizerViewport | null | undefined): value is Window =>
     !value || value === windowObj || value === windowObj.window;
 
-  function getHeight(index: number): number {
-    return Math.max(1, Number(heights.get(keyOf(entries[index]))) || Number(estimatedHeight) || 1);
+  function rebuildFenwick(): void {
+    const n = entries.length;
+    itemHeights = new Float64Array(n);
+    bit = new Float64Array(n + 1);
+    for (let i = 0; i < n; i += 1) {
+      const h = Math.max(1, heights.get(entryKeys[i]) || defaultHeight);
+      itemHeights[i] = h;
+      const bitIndex = i + 1;
+      bit[bitIndex] += h;
+      const parent = bitIndex + (bitIndex & -bitIndex);
+      if (parent <= n) bit[parent] += bit[bitIndex];
+    }
+    bitMask = 1;
+    while ((bitMask << 1) <= n) bitMask <<= 1;
   }
 
-  function sumHeights(start: number, end: number): number {
+  function updateItemHeight(index: number, nextHeight: number): void {
+    if (index < 0 || index >= itemHeights.length) return;
+    const clamped = Math.max(1, nextHeight);
+    const delta = clamped - itemHeights[index];
+    if (delta === 0) return;
+    itemHeights[index] = clamped;
+    for (let i = index + 1; i < bit.length; i += i & -i) bit[i] += delta;
+  }
+
+  function prefixSum(count: number): number {
     let total = 0;
-    for (let index = Math.max(0, start); index < Math.min(entries.length, end); index += 1) total += getHeight(index);
+    let i = Math.min(entries.length, Math.max(0, count));
+    for (; i > 0; i -= i & -i) total += bit[i];
     return total;
   }
 
+  function sumHeights(start: number, end: number): number {
+    if (end <= start || entries.length === 0) return 0;
+    return prefixSum(end) - prefixSum(start);
+  }
+
   function findIndexAtOffset(offset: number): number {
+    const n = entries.length;
+    if (n === 0) return 0;
     const target = Math.max(0, Number(offset) || 0);
-    let passed = 0;
-    for (let index = 0; index < entries.length; index += 1) {
-      const next = passed + getHeight(index);
-      if (target < next) return index;
-      passed = next;
+    let idx = 0;
+    let acc = 0;
+    for (let step = bitMask; step > 0; step >>= 1) {
+      const next = idx + step;
+      if (next <= n && acc + bit[next] <= target) {
+        acc += bit[next];
+        idx = next;
+      }
     }
-    return entries.length;
+    return idx;
   }
 
   function resolveViewport(): VirtualizerViewport {
@@ -151,18 +196,37 @@ function createCommentVirtualizer({
     return { start, end: start + height, height };
   }
 
-  function createSpacer(height: number): HTMLElement {
-    const spacer = createElement('li', 'xns-virtual-spacer');
-    spacer.setAttribute('aria-hidden', 'true');
-    spacer.style.height = `${Math.max(0, Math.round(height))}px`;
-    return spacer;
+  function acquireSpacer(slot: number, height: number): HTMLElement {
+    const px = Math.max(0, Math.round(height));
+    let item = spacerPool[slot];
+    if (!item) {
+      const el = createElement('li', 'xns-virtual-spacer');
+      el.setAttribute('aria-hidden', 'true');
+      el.style.height = `${px}px`;
+      item = { el, px };
+      spacerPool[slot] = item;
+    } else if (item.px !== px) {
+      item.px = px;
+      item.el.style.height = `${px}px`;
+    }
+    return item.el;
   }
 
   function defaultPinned(node: HTMLElement | null): boolean {
     if (!node) return false;
     if (node.hasAttribute('data-xns-pinned')) return true;
-    if (node.querySelector('.xns-preview-composer, [aria-expanded="true"]')) return true;
-    return Array.from(node.querySelectorAll('video')).some((video) => !video.paused);
+    // 快速检查：绝大多数楼层没有展开的编辑器，只有子元素或属性存在时才进一步查询。
+    for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+      if (child.classList.contains('xns-preview-composer')) return true;
+    }
+    if (node.querySelector('[aria-expanded="true"]')) return true;
+    if (hasVideoNodes.has(node)) {
+      const videos = node.getElementsByTagName('video');
+      for (let i = 0; i < videos.length; i += 1) {
+        if (!videos[i].paused) return true;
+      }
+    }
+    return false;
   }
 
   function scheduleRender(): void {
@@ -173,33 +237,60 @@ function createCommentVirtualizer({
     });
   }
 
-  function measureNode(node: HTMLElement | null): number {
-    if (!node?.getBoundingClientRect) return 0;
-    const rect = node.getBoundingClientRect();
-    let height = rect.height;
+  function getVerticalMargin(node: HTMLElement): number {
+    const rootClass = documentObj.documentElement?.className || '';
+    if (rootClass !== cachedMarginRootClass) {
+      cachedMarginRootClass = rootClass;
+      cachedRootMargin = -1;
+      cachedChildMargin = -1;
+    }
+    const isChild = node.classList.contains('xns-comment-child');
+    const cached = isChild ? cachedChildMargin : cachedRootMargin;
+    if (cached >= 0) return cached;
+    let margin = 0;
     try {
       const style = windowObj.getComputedStyle(node);
-      height += Number.parseFloat(style.marginTop) || 0;
-      height += Number.parseFloat(style.marginBottom) || 0;
+      margin = (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0);
     } catch {
       // 测试替身可能没有 getComputedStyle；此时使用 border box 高度即可。
+      return 0;
     }
-    return Math.max(1, height);
+    if (isChild) cachedChildMargin = margin;
+    else cachedRootMargin = margin;
+    return margin;
+  }
+
+  function measureNode(node: HTMLElement | null, borderBoxHeight?: number): number {
+    if (!node) return 0;
+    let height: number;
+    if (typeof borderBoxHeight === 'number' && borderBoxHeight > 0) {
+      height = borderBoxHeight;
+    } else if (node.getBoundingClientRect) {
+      height = node.getBoundingClientRect().height;
+    } else {
+      return 0;
+    }
+    return Math.max(1, height + getVerticalMargin(node));
   }
 
   const resizeObserver: ResizeObserver | null = typeof windowObj.ResizeObserver === 'function'
     ? new windowObj.ResizeObserver((observations) => {
       let changed = false;
-      observations.forEach((observation) => {
-        const index = Array.from(mounted.entries()).find(([, node]) => node === observation.target)?.[0];
-        if (index === undefined) return;
-        const key = keyOf(entries[index]);
-        const height = measureNode(observation.target as HTMLElement);
+      for (let i = 0; i < observations.length; i += 1) {
+        const observation = observations[i];
+        const target = observation.target as HTMLElement;
+        const index = nodeToIndex.get(target);
+        if (index === undefined) continue;
+        const key = entryKeys[index];
+        // 优先使用 ResizeObserverEntry 自带的 borderBoxSize，避免触发额外同步回流。
+        const boxHeight = observation.borderBoxSize?.[0]?.blockSize;
+        const height = measureNode(target, boxHeight);
         if (Math.abs((heights.get(key) || 0) - height) > 1) {
           heights.set(key, height);
+          updateItemHeight(index, height);
           changed = true;
         }
-      });
+      }
       if (changed) scheduleRender();
     })
     : null;
@@ -209,14 +300,52 @@ function createCommentVirtualizer({
     if (!node) return;
     resizeObserver?.unobserve(node);
     mounted.delete(index);
+    nodeToIndex.delete(node);
     onUnmount?.(node, entries[index], index);
+  }
+
+  function reconcileHostChildren(targetChildren: HTMLElement[]): void {
+    if (!host) return;
+    // 快速路径：DOM 子节点序列完全一致时直接返回，零 DOM 写入。
+    const currentChildren = host.childNodes;
+    if (currentChildren.length === targetChildren.length) {
+      let identical = true;
+      for (let i = 0; i < targetChildren.length; i += 1) {
+        if (currentChildren[i] !== targetChildren[i]) {
+          identical = false;
+          break;
+        }
+      }
+      if (identical) return;
+    }
+
+    // 增量差异更新：只移除离开窗口的节点，原地保留仍在窗口里的楼层节点，
+    // 避免每帧 replaceChildren 把几十条未变评论整批卸载再重新挂载。
+    const targetSet = new Set<Node>(targetChildren);
+    let child = host.firstChild;
+    while (child) {
+      const next = child.nextSibling;
+      if (!targetSet.has(child)) host.removeChild(child);
+      child = next;
+    }
+    let cursorNode: ChildNode | null = host.firstChild;
+    for (let i = 0; i < targetChildren.length; i += 1) {
+      const wanted = targetChildren[i];
+      if (cursorNode === wanted) {
+        cursorNode = cursorNode.nextSibling;
+      } else {
+        host.insertBefore(wanted, cursorNode);
+      }
+    }
   }
 
   function renderWindow(): void {
     if (destroyed || !host) return;
     if (!entries.length) {
-      mounted.forEach((_, index) => unmount(index));
-      host.replaceChildren();
+      if (mounted.size > 0) {
+        for (const index of Array.from(mounted.keys())) unmount(index);
+      }
+      if (host.firstChild) host.replaceChildren();
       return;
     }
     const metrics = getViewportMetrics();
@@ -226,41 +355,88 @@ function createCommentVirtualizer({
     if (start >= entries.length) start = Math.max(0, entries.length - 1);
     end = Math.min(entries.length, Math.max(start + 1, end));
     const pin = typeof isPinned === 'function' ? isPinned : defaultPinned;
-    const desired = new Set<number>();
-    for (let index = start; index < end; index += 1) desired.add(index);
-    // 只额外加入被楼层导航命中的一个目标，不把目标与顶部窗口之间的
-    // 所有评论都物化出来。
-    if (forceIndex !== null && forceIndex >= 0 && forceIndex < entries.length) desired.add(forceIndex);
-    mounted.forEach((node, index) => { if (pin(node, entries[index], index)) desired.add(index); });
-    mounted.forEach((_, index) => { if (!desired.has(index)) unmount(index); });
+
+    // 收集窗口范围外的保留索引（楼层跳转目标或被固定节点）；绝大多数情况为空。
+    let extras: number[] | null = null;
+    if (forceIndex !== null && forceIndex >= 0 && forceIndex < entries.length && (forceIndex < start || forceIndex >= end)) {
+      extras = [forceIndex];
+    }
+    const toUnmount: number[] = [];
+    mounted.forEach((node, index) => {
+      if (index >= start && index < end) return;
+      if (index === forceIndex) return;
+      if (pin(node, entries[index], index)) {
+        if (!extras) extras = [index];
+        else extras.push(index);
+      } else {
+        toUnmount.push(index);
+      }
+    });
+    for (let i = 0; i < toUnmount.length; i += 1) unmount(toUnmount[i]);
+
+    // 构造有序的 desired 列表（大多数情况下 extras 为空，直接按 [start, end) 线性构造，无需 Set 和排序）。
+    let desiredList: number[];
+    if (!extras) {
+      const count = end - start;
+      desiredList = new Array<number>(count);
+      for (let i = 0; i < count; i += 1) desiredList[i] = start + i;
+    } else {
+      const desiredSet = new Set<number>(extras);
+      for (let i = start; i < end; i += 1) desiredSet.add(i);
+      desiredList = Array.from(desiredSet).sort((a, b) => a - b);
+    }
 
     const newlyMounted: Array<{ index: number; node: HTMLElement }> = [];
-    Array.from(desired).sort((a, b) => a - b).forEach((index) => {
-      if (mounted.has(index)) return;
+    for (let i = 0; i < desiredList.length; i += 1) {
+      const index = desiredList[i];
+      if (mounted.has(index)) continue;
       const node = renderItem?.(entries[index], index);
-      if (!node) return;
+      if (!node) continue;
       mounted.set(index, node);
+      nodeToIndex.set(node, index);
       newlyMounted.push({ index, node });
-    });
+    }
 
-    const fragment = documentObj.createDocumentFragment();
+    const targetChildren: HTMLElement[] = [];
+    let spacerSlot = 0;
     let cursor = 0;
-    Array.from(desired).sort((a, b) => a - b).forEach((index) => {
-      if (index > cursor) fragment.appendChild(createSpacer(sumHeights(cursor, index)));
+    for (let i = 0; i < desiredList.length; i += 1) {
+      const index = desiredList[i];
+      if (index > cursor) {
+        targetChildren.push(acquireSpacer(spacerSlot, sumHeights(cursor, index)));
+        spacerSlot += 1;
+      }
       const node = mounted.get(index);
-      if (node) fragment.appendChild(node);
+      if (node) targetChildren.push(node);
       cursor = index + 1;
-    });
-    if (cursor < entries.length) fragment.appendChild(createSpacer(sumHeights(cursor, entries.length)));
-    host.replaceChildren(fragment);
+    }
+    if (cursor < entries.length) {
+      targetChildren.push(acquireSpacer(spacerSlot, sumHeights(cursor, entries.length)));
+    }
+    reconcileHostChildren(targetChildren);
 
-    newlyMounted.forEach(({ index, node }) => {
-      resizeObserver?.observe(node);
-      onMount?.(node, entries[index], index);
-      const height = measureNode(node);
-      const key = keyOf(entries[index]);
-      if (Math.abs((heights.get(key) || 0) - height) > 1) heights.set(key, height);
-    });
+    if (newlyMounted.length > 0) {
+      // 读写分离：先完成所有 DOM 写入（onMount + observe）。
+      // 存在 ResizeObserver 时由浏览器在自然布局阶段回调精确 borderBoxSize，彻底避免强制同步回流；
+      // 无 ResizeObserver（测试替身）时退回一次集中批量测量。
+      for (let i = 0; i < newlyMounted.length; i += 1) {
+        const { index, node } = newlyMounted[i];
+        resizeObserver?.observe(node);
+        onMount?.(node, entries[index], index);
+        if (node.getElementsByTagName('video').length > 0) hasVideoNodes.add(node);
+      }
+      if (!resizeObserver) {
+        for (let i = 0; i < newlyMounted.length; i += 1) {
+          const { index, node } = newlyMounted[i];
+          const height = measureNode(node);
+          const key = entryKeys[index];
+          if (Math.abs((heights.get(key) || 0) - height) > 1) {
+            heights.set(key, height);
+            updateItemHeight(index, height);
+          }
+        }
+      }
+    }
   }
 
   function bindViewport(nextViewport: VirtualizerViewport): void {
@@ -286,17 +462,36 @@ function createCommentVirtualizer({
     if (typeof options.onUpdate === 'function') onUpdate = options.onUpdate;
     if (typeof options.isPinned === 'function') isPinned = options.isPinned;
     if (typeof options.getViewport === 'function') getViewport = options.getViewport;
-    const normalized: CommentVirtualEntry[] = Array.isArray(nextEntries)
-      ? nextEntries.map((entry, index) => ({ ...entry, index }))
-      : [];
-    const nextKeys = new Set(normalized.map((entry) => keyOf(entry)));
+    const rawList = Array.isArray(nextEntries) ? nextEntries : [];
+    const n = rawList.length;
+    const normalized = new Array<CommentVirtualEntry>(n);
+    const nextEntryKeys = new Array<string>(n);
+    const nextKeys = new Set<string>();
+    floorToIndex.clear();
+    for (let index = 0; index < n; index += 1) {
+      const entry = rawList[index];
+      const item: CommentVirtualEntry = { ...entry, index };
+      normalized[index] = item;
+      const key = keyOf(item);
+      nextEntryKeys[index] = key;
+      nextKeys.add(key);
+      const floor = item.record?.floor;
+      if (floor !== undefined && floor !== null) {
+        const floorKey = String(floor);
+        if (!floorToIndex.has(floorKey)) floorToIndex.set(floorKey, index);
+      }
+    }
+    const staleIndices: number[] = [];
     mounted.forEach((_, index) => {
-      const oldKey = keyOf(entries[index]);
-      const nextKey = keyOf(normalized[index]);
-      if (!nextKeys.has(oldKey) || oldKey !== nextKey) unmount(index);
+      const oldKey = entryKeys[index];
+      const nextKey = nextEntryKeys[index];
+      if (!nextKeys.has(oldKey) || oldKey !== nextKey) staleIndices.push(index);
     });
+    for (let i = 0; i < staleIndices.length; i += 1) unmount(staleIndices[i]);
     entries = normalized;
-    // 复用的节点不会重跑 renderItem：先让渲染层按新条目刷新一遗布局，再排窗口。
+    entryKeys = nextEntryKeys;
+    rebuildFenwick();
+    // 复用的节点不会重跑 renderItem：先让渲染层按新条目刷新一遍布局，再排窗口。
     mounted.forEach((node, index) => onUpdate?.(node, entries[index], index));
     host?.classList.add('xns-virtual-list');
     host?.setAttribute('data-xns-virtual-count', String(entries.length));
@@ -337,10 +532,10 @@ function createCommentVirtualizer({
   }
 
   function scrollToFloor(floor: number | string): HTMLElement | null {
-    const index = entries.findIndex((entry) => String(entry.record?.floor) === String(floor));
+    const index = floorToIndex.get(String(floor));
     // 先同步定位并物化目标，再由调用方负责高亮；否则平滑滚动尚未改变
     // scrollTop 时，下一帧可能把刚物化的目标误判为屏外节点。
-    return index < 0 ? null : scrollToIndex(index, 'auto');
+    return index === undefined ? null : scrollToIndex(index, 'auto');
   }
 
   function destroy(): void {
@@ -353,8 +548,11 @@ function createCommentVirtualizer({
       viewport.removeEventListener('error', scheduleRender, true);
     }
     resizeObserver?.disconnect();
-    mounted.forEach((_, index) => unmount(index));
+    for (const index of Array.from(mounted.keys())) unmount(index);
     mounted.clear();
+    nodeToIndex.clear();
+    floorToIndex.clear();
+    spacerPool.length = 0;
     if (host?.__xnsVirtualizer === api) delete host.__xnsVirtualizer;
     host?.classList.remove('xns-virtual-list');
     host?.removeAttribute('data-xns-virtual-count');
