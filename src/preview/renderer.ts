@@ -37,17 +37,29 @@ interface RenderRecordsOptions extends RenderStatusOptions {
 /** 竖线的缩进步长与宽度（与 ui/style.ts 的 --xns-indent 保持一致）；层级上限统一由 comments/thread.ts 映射。 */
 const THREAD_STEP = 18;
 const THREAD_LINE_WIDTH = 3;
+const INDENT_VALUES = Array.from({ length: THREAD_COLUMN_LIMIT + 2 }, (_, level) => `${level * THREAD_STEP}px`);
+const STOP_X_VALUES = Array.from({ length: THREAD_COLUMN_LIMIT + 1 }, (_, level) => `${level * THREAD_STEP + 6}px`);
+const THREAD_COLUMN_CACHE = new Array<string>(1 << (THREAD_COLUMN_LIMIT + 1));
+THREAD_COLUMN_CACHE[0] = 'none';
 
-/** 生成各层竖线的背景图：只画指定层级（x = 18k + 6，宽 3px），其余保持透明。 */
+/** 生成各层竖线的背景图：只画指定层级（x = 18k + 6，宽 3px），其余保持透明；按 8-bit 掩码 O(1) 缓存。 */
 function threadColumnImage(levels: number[]): string {
-  const unique = Array.from(new Set(levels.filter((level) => level >= 0 && level <= THREAD_COLUMN_LIMIT))).sort((a, b) => a - b);
-  if (!unique.length) return 'none';
+  let mask = 0;
+  for (let i = 0; i < levels.length; i += 1) {
+    const level = levels[i];
+    if (level >= 0 && level <= THREAD_COLUMN_LIMIT) mask |= (1 << level);
+  }
+  let cached = THREAD_COLUMN_CACHE[mask];
+  if (cached !== undefined) return cached;
   const stops: string[] = [];
-  unique.forEach((level) => {
+  for (let level = 0; level <= THREAD_COLUMN_LIMIT; level += 1) {
+    if ((mask & (1 << level)) === 0) continue;
     const x = level * THREAD_STEP + 6;
     stops.push(`transparent ${x}px`, `var(--xns-thread-line) ${x}px`, `var(--xns-thread-line) ${x + THREAD_LINE_WIDTH}px`, `transparent ${x + THREAD_LINE_WIDTH}px`);
-  });
-  return `linear-gradient(to right, ${stops.join(', ')})`;
+  }
+  cached = `linear-gradient(to right, ${stops.join(', ')})`;
+  THREAD_COLUMN_CACHE[mask] = cached;
+  return cached;
 }
 
 /** 渲染器依赖；测试可注入替身。 */
@@ -156,28 +168,45 @@ function createPreviewRenderer({
    */
   function applyThreadGeometry(node: HTMLElement, record: CommentRecord, depth: number, thread?: ThreadLines | null): void {
     const level = threadLevel(Math.max(0, depth));
+    const wasChild = node.classList.contains('xns-comment-child');
     node.setAttribute('data-xns-depth', String(level));
-    // 写入的布局变量必须与 preview/render-utils.ts 的 THREAD_LAYOUT_PROPERTIES 保持一致（清理路径共用）。
-    node.style.setProperty('--xns-indent', `${level * THREAD_STEP}px`);
     node.classList.toggle('xns-comment-root', level === 0);
     node.classList.toggle('xns-comment-child', level > 0);
     // 没有子楼层的嵌套条目只画“本层分支”的短横线；若也画本层竖线，相邻兄弟条目的
     // 竖线会首尾相接，看上去像上一条目还有后代。
     node.classList.toggle('xns-comment-leaf', level > 0 && !record.children?.length);
+    // 顶层楼层没有 ::before 关系线覆盖层且缩进为 0；若原本就不是子楼层则跳过 4 次行内 CSS 变量写入。
+    if (level === 0) {
+      if (wasChild) {
+        node.style.setProperty('--xns-indent', '0px');
+        node.style.setProperty('--xns-thread-columns', 'none');
+        node.style.setProperty('--xns-thread-stop-x', '6px');
+        node.style.setProperty('--xns-thread-stop-width', '0px');
+      }
+      return;
+    }
+    // 写入的布局变量必须与 preview/render-utils.ts 的 THREAD_LAYOUT_PROPERTIES 保持一致（清理路径共用）。
+    node.style.setProperty('--xns-indent', INDENT_VALUES[level] ?? `${level * THREAD_STEP}px`);
     // 竖线分层：只画祖先层里“后面还有兄弟”的层级（每层代表那一层祖先的子女流）。
     // 本层的竖线不画在自己的行里：卡片是不透底的，画在本行会变成卡片内部的一条装饰线；
     // 它出现在子楼层的行上（子楼层不是父层最后一条时会把父层标进自己的 full，见 comments/thread.ts）。
-    const full = thread ? thread.full : Array.from({ length: level }, (_, index) => index);
-    node.style.setProperty('--xns-thread-columns', threadColumnImage(full));
+    let columns: string;
+    if (thread) {
+      columns = threadColumnImage(thread.full);
+    } else {
+      const fullMask = ((1 << Math.min(level, THREAD_COLUMN_LIMIT + 1)) - 1);
+      columns = THREAD_COLUMN_CACHE[fullMask] ?? threadColumnImage(Array.from({ length: level }, (_, index) => index));
+    }
+    node.style.setProperty('--xns-thread-columns', columns);
     // 本条是父层最后一条子楼层：父层竖线不贯穿本行，只在横线处收口，否则没有后续兄弟也会垂出一条长线。
     const stop = thread ? thread.stop : -1;
-    node.style.setProperty('--xns-thread-stop-x', `${(stop >= 0 ? stop : 0) * THREAD_STEP + 6}px`);
+    node.style.setProperty('--xns-thread-stop-x', stop >= 0 ? (STOP_X_VALUES[stop] ?? `${stop * THREAD_STEP + 6}px`) : '6px');
     node.style.setProperty('--xns-thread-stop-width', stop >= 0 ? `${THREAD_LINE_WIDTH}px` : '0px');
   }
 
   /**
    * 虚拟列表复用已挂载节点时的布局刷新入口（见 virtualizer 的 onUpdate）：
-   * 条目数据变了但节点没重建，缩进、根/子/叶子标记和关系线都要按新条目重写一遗。
+   * 条目数据变了但节点没重建，缩进、根/子/叶子标记和关系线都要按新条目重写一遍。
    */
   function updateThreadGeometry(node: HTMLElement, entry: CommentVirtualEntry): void {
     if (!entry.record) return;
@@ -185,9 +214,11 @@ function createPreviewRenderer({
   }
 
   function prepareCommentRecord(record: CommentRecord, depth: number, thread?: ThreadLines | null): HTMLElement | null {
+    const wasFresh = !record.node && !record.current;
     const node = materializeCommentNode(record) as HTMLElement | null;
     if (!node) return null;
-    stripRenderArtifacts(record.node);
+    // 刚从净化 HTML 物化的远端节点没有任何历史渲染残留，跳过 3 次子树扫描与属性清理。
+    if (!wasFresh) stripRenderArtifacts(record.node);
     node.setAttribute('data-xns-floor', String(record.floor));
     if (!record.current) {
       node.setAttribute('data-xns-remote', 'true');

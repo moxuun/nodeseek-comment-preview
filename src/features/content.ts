@@ -172,11 +172,9 @@ function createContentFeatures({
     });
   }
 
-  function installPreviewAnsiBlocks(root: Element | null | undefined, options: PreviewContentOptions = {}): void {
-    queryPreviewContent(root, '.xns-preview-content pre', options).forEach(renderAnsiCodeBlock);
-  }
-
   function installPreviewMagicTabs(root: Element | null | undefined, options: PreviewContentOptions = {}): void {
+    if (!root) return;
+    if (!root.classList.contains('nsk-magic-tabs') && root.getElementsByClassName('nsk-magic-tabs').length === 0) return;
     queryPreviewContent(root, '.xns-preview-content .nsk-magic-tabs', options).forEach((tabs) => {
       const host = tabs as HTMLElement;
       if (host.dataset.xnsMagicTabsBound === 'true') return;
@@ -220,6 +218,7 @@ function createContentFeatures({
   }
 
   function installPreviewMarkdownTabs(root: Element | null | undefined, options: PreviewContentOptions = {}): void {
+    if (!root || !(root.textContent || '').includes(':::: tabs')) return;
     const selector = '.xns-preview-content .post-content, .xns-preview-content article.post-content';
     const contents = queryPreviewContent(root, selector, options);
     contents.forEach((content) => {
@@ -317,47 +316,58 @@ function createContentFeatures({
     return fallbackCopyText(text) ? Promise.resolve() : Promise.reject(new Error('copy failed'));
   }
 
-  function installPreviewCodeBlocks(root: Element | null | undefined, options: PreviewContentOptions = {}): void {
-    queryPreviewContent(root, '.xns-preview-content pre', options).forEach((pre) => {
-      const host = pre as HTMLElement;
-      if (host.dataset.xnsCodeBound === 'true') return;
-      const code = qs(pre, ':scope > code') || qs(pre, 'code');
-      if (!code) return;
-      host.dataset.xnsCodeBound = 'true';
-      host.classList.add('xns-code-block');
-      const button = createElement('button', 'xns-code-copy-btn', '复制') as HTMLButtonElement;
-      button.type = 'button';
-      button.setAttribute('aria-label', '复制代码');
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const text = (code as HTMLElement).innerText ?? code.textContent ?? '';
-        button.disabled = true;
-        void copyText(text).then(() => {
-          button.textContent = '已复制';
+  function installPreviewCodeBlockElement(pre: Element): void {
+    const host = pre as HTMLElement;
+    if (host.dataset.xnsCodeBound === 'true') return;
+    const code = qs(pre, ':scope > code') || qs(pre, 'code');
+    if (!code) return;
+    host.dataset.xnsCodeBound = 'true';
+    host.classList.add('xns-code-block');
+    const button = createElement('button', 'xns-code-copy-btn', '复制') as HTMLButtonElement;
+    button.type = 'button';
+    button.setAttribute('aria-label', '复制代码');
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const text = (code as HTMLElement).innerText ?? code.textContent ?? '';
+      button.disabled = true;
+      void copyText(text).then(() => {
+        button.textContent = '已复制';
+        button.classList.remove('xns-copy-failed');
+      }).catch(() => {
+        button.textContent = '复制失败';
+        button.classList.add('xns-copy-failed');
+      }).finally(() => {
+        windowObj.setTimeout(() => {
+          if (!button.isConnected) return;
+          button.disabled = false;
+          button.textContent = '复制';
           button.classList.remove('xns-copy-failed');
-        }).catch(() => {
-          button.textContent = '复制失败';
-          button.classList.add('xns-copy-failed');
-        }).finally(() => {
-          windowObj.setTimeout(() => {
-            if (!button.isConnected) return;
-            button.disabled = false;
-            button.textContent = '复制';
-            button.classList.remove('xns-copy-failed');
-          }, 2_000);
-        });
+        }, 2_000);
       });
-      host.appendChild(button);
     });
+    host.appendChild(button);
+  }
+
+  function installPreviewCodeBlocks(root: Element | null | undefined, options: PreviewContentOptions = {}): void {
+    if (!root) return;
+    if (root.localName !== 'pre' && root.getElementsByTagName('pre').length === 0) return;
+    queryPreviewContent(root, '.xns-preview-content pre', options).forEach(installPreviewCodeBlockElement);
   }
 
   function installPreviewFeatures(root: Element | null | undefined, options: PreviewContentOptions = {}): void {
+    if (!root) return;
     installPreviewMagicTabs(root, options);
     installPreviewMarkdownTabs(root, options);
-    installPreviewAnsiBlocks(root, options);
+    // 合并 ANSI 与复制按钮的 <pre> 扫描：绝大多数评论不含代码块，O(1) 跳过。
+    if (root.localName === 'pre' || root.getElementsByTagName('pre').length > 0) {
+      const pres = queryPreviewContent(root, '.xns-preview-content pre', options);
+      for (let i = 0; i < pres.length; i += 1) {
+        renderAnsiCodeBlock(pres[i]);
+        installPreviewCodeBlockElement(pres[i]);
+      }
+    }
     installPreviewImageFallback(root, options);
-    installPreviewCodeBlocks(root, options);
     installPreviewVotePanels(root, options);
   }
 

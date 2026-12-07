@@ -133,23 +133,29 @@ function createPreviewLightbox({ documentObj, state, qsa, createElement, getSafe
   }
 
   function installPreviewImageFallback(root: Element | null | undefined, options: { skipRemote?: boolean } = {}): void {
-    const isPreviewRoot = Boolean(root?.matches('.xns-preview-content') || root?.closest('.xns-preview-content'));
-    const selector = isPreviewRoot ? 'img' : '.xns-preview-content img';
+    if (!root) return;
+    const isImgRoot = root.localName === 'img';
+    const rawImages = root.getElementsByTagName('img');
+    if (!isImgRoot && rawImages.length === 0) return;
+    const isPreviewRoot = Boolean(root.classList.contains('xns-preview-content') || root.closest('.xns-preview-content'));
+    const owner = root.classList.contains('content-item') ? root : null;
     const images: HTMLImageElement[] = [];
-    if (root && root.matches('.xns-preview-content img')) images.push(root as HTMLImageElement);
-    const owner = root?.matches('.content-item') ? root : null;
-    images.push(...qsa<HTMLImageElement>(root, selector));
-    images.filter((image) => {
-      if (owner && image.closest('.content-item') !== owner) return false;
-      if (options.skipRemote && (image.matches('[data-xns-remote]') || image.closest('[data-xns-remote]'))) return false;
-      return true;
-    }).forEach((image) => {
+    if (isImgRoot && isPreviewRoot) images.push(root as HTMLImageElement);
+    for (let i = 0; i < rawImages.length; i += 1) {
+      const img = rawImages[i] as HTMLImageElement;
+      if (!isPreviewRoot && !img.closest('.xns-preview-content')) continue;
+      images.push(img);
+    }
+    for (let i = 0; i < images.length; i += 1) {
+      const image = images[i];
+      if (owner && image.closest('.content-item') !== owner) continue;
+      if (options.skipRemote && (image.hasAttribute('data-xns-remote') || image.closest('[data-xns-remote]'))) continue;
       const deferredSource = image.getAttribute('data-xns-deferred-src');
       if (deferredSource) {
         if (!image.getAttribute('src')) image.setAttribute('src', deferredSource);
         image.removeAttribute('data-xns-deferred-src');
       }
-      if (image.dataset.xnsImageBound === 'true') return;
+      if (image.dataset.xnsImageBound === 'true') continue;
       image.dataset.xnsImageBound = 'true';
       image.setAttribute('tabindex', '0');
       image.setAttribute('role', 'button');
@@ -168,7 +174,7 @@ function createPreviewLightbox({ documentObj, state, qsa, createElement, getSafe
         const message = createElement('span', 'xns-image-error', '图片加载失败：图片站拒绝了当前嵌入来源。仍可点击“打开原图”尝试查看。');
         image.insertAdjacentElement('afterend', message);
       }, { once: true });
-    });
+    }
   }
 
   return Object.freeze({ closeImageLightbox, openImageLightbox, installPreviewImageFallback });

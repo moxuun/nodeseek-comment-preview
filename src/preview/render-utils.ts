@@ -41,47 +41,80 @@ function createPreviewRenderUtils({ qs, qsa, createElement, buildPostUrl }: Prev
     THREAD_LAYOUT_PROPERTIES.forEach((property) => (item as HTMLElement).style.removeProperty(property));
   }
 
-  function setFloorLinkUrl(source: HTMLAnchorElement | null, record: CommentRecord, postId: string): void {
+  const cachedOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  const DIGITS_RE = /^\d{1,15}$/;
+
+  function buildFloorHref(postId: string, page: number, floor: number): string | null {
+    if (cachedOrigin && DIGITS_RE.test(postId) && Number.isSafeInteger(page) && page > 0 && Number.isSafeInteger(floor) && floor >= 0) {
+      return `${cachedOrigin}/post-${postId}-${page}#${floor}`;
+    }
+    return buildPostUrl(postId, page, floor)?.href || null;
+  }
+
+  function setFloorLinkUrl(source: HTMLAnchorElement | null, record: CommentRecord, postId: string, href?: string | null): void {
     if (!source) return;
-    const url = buildPostUrl(postId, record.page, record.floor);
-    if (!url) return;
-    source.href = url.href;
+    const resolvedHref = href ?? buildFloorHref(postId, record.page, record.floor);
+    if (!resolvedHref) return;
+    source.href = resolvedHref;
     source.target = '_blank';
     source.rel = 'noopener noreferrer';
-    source.title = `打开原楼层 #${record.floor}`;
-    source.setAttribute('aria-label', `打开原楼层 #${record.floor}`);
+    const label = `打开原楼层 #${record.floor}`;
+    source.title = label;
+    source.setAttribute('aria-label', label);
   }
 
   function addRemoteNote(record: CommentRecord, postId: string, remote: boolean = record.node?.hasAttribute('data-xns-remote') === true): void {
     const node = record.node;
     if (!node) return;
-    const floorLinks = qsa<HTMLAnchorElement>(node, '.floor-link-wrapper > .floor-link, .nsk-content-meta-info .floor-link');
-    const existing = floorLinks.find((link) => link.closest('.floor-link-wrapper')) || floorLinks[0] || null;
+    const rawLinks = node.getElementsByClassName('floor-link');
+    const floorLinks: HTMLAnchorElement[] = [];
+    let existing: HTMLAnchorElement | null = null;
+    let wrapper: Element | null = null;
+    for (let i = 0; i < rawLinks.length; i += 1) {
+      const link = rawLinks[i] as HTMLAnchorElement;
+      const parent = link.parentElement;
+      const inWrapper = Boolean(parent?.classList.contains('floor-link-wrapper'));
+      if (inWrapper || link.closest('.nsk-content-meta-info')) {
+        floorLinks.push(link);
+        if (!existing || (inWrapper && !wrapper)) {
+          existing = link;
+          wrapper = inWrapper ? parent : null;
+        }
+      }
+    }
+    const href = buildFloorHref(postId, record.page, record.floor);
     if (!remote) {
       // 当前页评论保留官方楼号样式，但也必须绑定到原帖页，不能继续使用裸 #N。
-      floorLinks.forEach((link) => setFloorLinkUrl(link, record, postId));
+      for (let i = 0; i < floorLinks.length; i += 1) setFloorLinkUrl(floorLinks[i], record, postId, href);
       return;
     }
-    const meta = qs(node, ':scope > .nsk-content-meta-info');
     let source: HTMLAnchorElement | null = existing;
-    let wrapper: Element | null = source?.closest('.floor-link-wrapper') ?? null;
     if (!source) {
+      let meta: Element | null = null;
+      for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+        if (child.classList.contains('nsk-content-meta-info')) {
+          meta = child;
+          break;
+        }
+      }
       wrapper = createElement('div', 'floor-link-wrapper');
       source = createElement('a', 'floor-link', `#${record.floor}`) as HTMLAnchorElement;
       wrapper.appendChild(source);
       (meta || node).appendChild(wrapper);
+      setFloorLinkUrl(source, record, postId, href);
     } else {
       source.textContent = `#${record.floor}`;
-      wrapper = wrapper || (() => {
-        const created = createElement('div', 'floor-link-wrapper');
-        source?.replaceWith(created);
-        created.appendChild(source as HTMLAnchorElement);
-        return created;
-      })();
+      if (!wrapper) {
+        wrapper = source.closest('.floor-link-wrapper');
+        if (!wrapper) {
+          const created = createElement('div', 'floor-link-wrapper');
+          source.replaceWith(created);
+          created.appendChild(source);
+          wrapper = created;
+        }
+      }
+      for (let i = 0; i < floorLinks.length; i += 1) setFloorLinkUrl(floorLinks[i], record, postId, href);
     }
-    setFloorLinkUrl(source, record, postId);
-    qsa<HTMLAnchorElement>(node, '.floor-link-wrapper > .floor-link, .nsk-content-meta-info .floor-link')
-      .forEach((link) => setFloorLinkUrl(link, record, postId));
     wrapper?.classList.add('xns-remote-floor-link');
   }
 

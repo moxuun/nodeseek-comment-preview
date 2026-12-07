@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nodeseek楼中楼预览
 // @namespace    https://www.nodeseek.com/
-// @version      0.5.107
+// @version      0.5.108
 // @author       moxuun
 // @description  楼中楼、虚拟楼层流、原版评论布局、ANSI 代码块和标签页渲染、代码块复制、更窄灰色边缘、帖子回复、分页并发加载、图片灯箱和 V2Next 式预览刷新/滚动控制。
 // @license      MIT
@@ -639,7 +639,35 @@
 				false
 			]
 		];
-		const MENU_ITEMS_SELECTOR = ":scope > .menu-item";
+		const ACTION_LABELS = {
+			like: "点赞",
+			chicken: "加鸡腿",
+			dislike: "反对",
+			favorite: "收藏",
+			quote: "引用",
+			reply: "回复"
+		};
+		const ACTION_BITS = {
+			like: 1,
+			chicken: 2,
+			dislike: 4,
+			favorite: 8,
+			quote: 16,
+			reply: 32
+		};
+		const DIRECT_ACTION_MAP = {
+			like: "like",
+			upvote: "like",
+			chicken: "chicken",
+			freelike: "chicken",
+			dislike: "dislike",
+			downvote: "dislike",
+			favorite: "favorite",
+			favourite: "favorite",
+			collection: "favorite",
+			quote: "quote",
+			reply: "reply"
+		};
 		const ACTION_FLAGS = {
 			like: "liked",
 			chicken: "chickened",
@@ -653,17 +681,17 @@
 			favorite: "favorite"
 		};
 		const interactionStates = new Map();
-		function getInteractionKey(action, comment) {
+		function getInteractionKey(action, comment, knownCommentId) {
 			if (action === "favorite") {
 				const modal = state.modal;
 				const postId = safePositiveInt(comment?.getAttribute?.("data-xns-post-id") || "") || safePositiveInt(modal?.postId || "") || safePositiveInt(pageInfo?.postId || "");
 				return postId === null ? null : `post:${postId}`;
 			}
-			const commentId = comment ? getCommentId(comment) : null;
+			const commentId = knownCommentId !== void 0 ? knownCommentId : comment ? getCommentId(comment) : null;
 			return commentId === null ? null : `comment:${commentId}:${action}`;
 		}
-		function getInteractionState(action, comment, counts = null) {
-			const key = getInteractionKey(action, comment);
+		function getInteractionState(action, comment, counts = null, knownCommentId) {
+			const key = getInteractionKey(action, comment, knownCommentId);
 			if (!key) return null;
 			let entry = interactionStates.get(key);
 			if (!entry) {
@@ -683,23 +711,51 @@
 			if (nextCount !== null) entry.count = nextCount;
 			return entry;
 		}
+		function findMenuCountElement(menuItem) {
+			let numericSpan = null;
+			for (let child = menuItem.firstElementChild; child; child = child.nextElementSibling) {
+				if (child.classList.contains("xns-action-count")) return child;
+				if (!numericSpan && child.localName === "span" && /^\d+$/.test((child.textContent || "").trim())) numericSpan = child;
+			}
+			return numericSpan;
+		}
 		function applyInteractionState(menuItem, entry) {
-			menuItem.classList.toggle("xns-action-done", Boolean(entry?.done));
-			const countNode = qs(menuItem, ":scope > .xns-action-count") || getMenuCountElement(menuItem);
+			if (Boolean(entry?.done)) menuItem.classList.add("xns-action-done");
+			else if (menuItem.classList.contains("xns-action-done")) menuItem.classList.remove("xns-action-done");
 			const count = entry && typeof entry.count === "number" && Number.isFinite(entry.count) && entry.count >= 0 ? entry.count : null;
-			if (countNode && count !== null) countNode.textContent = String(count);
+			if (count === null) return;
+			const countNode = findMenuCountElement(menuItem);
+			if (countNode) countNode.textContent = String(count);
 		}
 		function getDirectCommentMenu(comment) {
-			return Array.from(comment?.children || []).find((child) => child.matches?.(".comment-menu, .comment-actions")) || null;
+			if (!comment) return null;
+			for (let child = comment.firstElementChild; child; child = child.nextElementSibling) if (child.classList.contains("comment-menu") || child.classList.contains("comment-actions")) return child;
+			return null;
 		}
 		function getMenuActionKey(menuItem) {
+			if (!menuItem) return "";
 			const node = menuItem;
+			const xnsAction = node.dataset?.xnsAction;
+			if (xnsAction) {
+				const hit = DIRECT_ACTION_MAP[xnsAction];
+				if (hit) return hit;
+			}
+			const rawAction = node.dataset?.action;
+			if (rawAction) {
+				const hit = DIRECT_ACTION_MAP[rawAction] || DIRECT_ACTION_MAP[rawAction.toLowerCase()];
+				if (hit) return hit;
+			}
+			const rawType = node.dataset?.type;
+			if (rawType) {
+				const hit = DIRECT_ACTION_MAP[rawType] || DIRECT_ACTION_MAP[rawType.toLowerCase()];
+				if (hit) return hit;
+			}
 			const values = [
-				node?.dataset?.action,
-				node?.dataset?.type,
-				menuItem?.getAttribute?.("title"),
-				menuItem?.getAttribute?.("aria-label"),
-				menuItem?.textContent
+				rawAction,
+				rawType,
+				menuItem.getAttribute?.("title"),
+				menuItem.getAttribute?.("aria-label"),
+				menuItem.textContent
 			].filter(Boolean).join(" ").toLowerCase();
 			if (/\b(like|upvote)\b|点赞/.test(values)) return "like";
 			if (/\b(chicken|freelike)\b|鸡腿|投喂/.test(values)) return "chicken";
@@ -725,11 +781,12 @@
 		}
 		function createPreviewMenu(includeFavorite = true) {
 			const menu = createElement("div", "comment-menu xns-preview-menu");
-			PREVIEW_ACTIONS.filter(([key]) => includeFavorite || key !== "favorite").forEach((action) => menu.appendChild(createPreviewMenuItem(action)));
+			for (let i = 0; i < PREVIEW_ACTIONS.length; i += 1) {
+				const action = PREVIEW_ACTIONS[i];
+				if (!includeFavorite && action[0] === "favorite") continue;
+				menu.appendChild(createPreviewMenuItem(action));
+			}
 			return menu;
-		}
-		function getMenuCountElement(menuItem) {
-			return qsa(menuItem, ":scope > span").find((node) => /^\d+$/.test((node.textContent || "").trim())) || null;
 		}
 		function ensurePreviewMenu(comment, options = {}) {
 			const includeFavorite = options.includeFavorite !== false;
@@ -739,36 +796,45 @@
 				comment.appendChild(menu);
 			}
 			menu.classList.add("comment-menu", "xns-preview-menu");
-			let menuItems = qsa(menu, MENU_ITEMS_SELECTOR);
-			if (!includeFavorite) menuItems = menuItems.filter((item) => {
-				if (getMenuActionKey(item) === "favorite") {
-					item.dataset.xnsMenuHidden = "true";
-					return false;
-				}
-				return true;
-			});
-			const existingActions = new Set(menuItems.map(getMenuActionKey).filter(Boolean));
-			PREVIEW_ACTIONS.filter(([key]) => includeFavorite || key !== "favorite").filter(([key]) => !existingActions.has(key)).forEach((action) => {
-				const item = createPreviewMenuItem(action);
-				menu.appendChild(item);
-				menuItems.push(item);
-			});
-			menuItems.forEach((item) => {
+			const items = [];
+			const actions = [];
+			let existingMask = 0;
+			for (let child = menu.firstElementChild; child; child = child.nextElementSibling) {
+				if (!child.classList.contains("menu-item")) continue;
+				const item = child;
 				const action = getMenuActionKey(item);
+				if (!includeFavorite && action === "favorite") {
+					item.dataset.xnsMenuHidden = "true";
+					continue;
+				}
+				if (action) existingMask |= ACTION_BITS[action];
+				items.push(item);
+				actions.push(action);
+			}
+			const targetMask = includeFavorite ? 63 : 63 ^ ACTION_BITS.favorite;
+			if ((existingMask & targetMask) !== targetMask) for (let i = 0; i < PREVIEW_ACTIONS.length; i += 1) {
+				const def = PREVIEW_ACTIONS[i];
+				const key = def[0];
+				if (!includeFavorite && key === "favorite") continue;
+				if (existingMask & ACTION_BITS[key]) continue;
+				const item = createPreviewMenuItem(def);
+				menu.appendChild(item);
+				items.push(item);
+				actions.push(key);
+			}
+			const counts = options.counts || null;
+			const commentId = getCommentId(comment);
+			for (let i = 0; i < items.length; i += 1) {
+				const item = items[i];
+				const action = actions[i];
 				if (action) {
-					item.dataset.xnsAction = action;
-					const actionMeta = PREVIEW_ACTIONS.find(([key]) => key === action);
-					if (!item.hasAttribute("aria-label")) item.setAttribute("aria-label", actionMeta?.[1] || action);
+					if (item.dataset.xnsAction !== action) item.dataset.xnsAction = action;
+					if (!item.hasAttribute("aria-label")) item.setAttribute("aria-label", ACTION_LABELS[action]);
 				}
 				if (!item.hasAttribute("role")) item.setAttribute("role", "button");
 				if (!item.hasAttribute("tabindex")) item.tabIndex = 0;
-			});
-			const counts = options.counts || null;
-			menuItems.forEach((item) => {
-				const action = getMenuActionKey(item);
-				if (!action || !isInteractionAction(action)) return;
-				applyInteractionState(item, getInteractionState(action, comment, counts));
-			});
+				if (action && isInteractionAction(action)) applyInteractionState(item, getInteractionState(action, comment, counts, commentId));
+			}
 			return menu;
 		}
 		function getDisplayFloor(comment) {
@@ -1243,22 +1309,29 @@
 			overlay.focus();
 		}
 		function installPreviewImageFallback(root, options = {}) {
-			const selector = Boolean(root?.matches(".xns-preview-content") || root?.closest(".xns-preview-content")) ? "img" : ".xns-preview-content img";
+			if (!root) return;
+			const isImgRoot = root.localName === "img";
+			const rawImages = root.getElementsByTagName("img");
+			if (!isImgRoot && rawImages.length === 0) return;
+			const isPreviewRoot = Boolean(root.classList.contains("xns-preview-content") || root.closest(".xns-preview-content"));
+			const owner = root.classList.contains("content-item") ? root : null;
 			const images = [];
-			if (root && root.matches(".xns-preview-content img")) images.push(root);
-			const owner = root?.matches(".content-item") ? root : null;
-			images.push(...qsa(root, selector));
-			images.filter((image) => {
-				if (owner && image.closest(".content-item") !== owner) return false;
-				if (options.skipRemote && (image.matches("[data-xns-remote]") || image.closest("[data-xns-remote]"))) return false;
-				return true;
-			}).forEach((image) => {
+			if (isImgRoot && isPreviewRoot) images.push(root);
+			for (let i = 0; i < rawImages.length; i += 1) {
+				const img = rawImages[i];
+				if (!isPreviewRoot && !img.closest(".xns-preview-content")) continue;
+				images.push(img);
+			}
+			for (let i = 0; i < images.length; i += 1) {
+				const image = images[i];
+				if (owner && image.closest(".content-item") !== owner) continue;
+				if (options.skipRemote && (image.hasAttribute("data-xns-remote") || image.closest("[data-xns-remote]"))) continue;
 				const deferredSource = image.getAttribute("data-xns-deferred-src");
 				if (deferredSource) {
 					if (!image.getAttribute("src")) image.setAttribute("src", deferredSource);
 					image.removeAttribute("data-xns-deferred-src");
 				}
-				if (image.dataset.xnsImageBound === "true") return;
+				if (image.dataset.xnsImageBound === "true") continue;
 				image.dataset.xnsImageBound = "true";
 				image.setAttribute("tabindex", "0");
 				image.setAttribute("role", "button");
@@ -1277,7 +1350,7 @@
 					const message = createElement("span", "xns-image-error", "图片加载失败：图片站拒绝了当前嵌入来源。仍可点击“打开原图”尝试查看。");
 					image.insertAdjacentElement("afterend", message);
 				}, { once: true });
-			});
+			}
 		}
 		return Object.freeze({
 			closeImageLightbox,
@@ -2078,23 +2151,27 @@
 			else windowObj.setTimeout(load, 0);
 		}
 		function installPreviewVotePanels(root, options = {}) {
-			const selector = ".xns-preview-content a[data-href^=\"nsapp://vote\"], .xns-preview-content a[href^=\"nsapp://vote\"]";
-			const relativeSelector = root?.matches?.(".xns-preview-content") || root?.closest?.(".xns-preview-content") ? "a[data-href^=\"nsapp://vote\"], a[href^=\"nsapp://vote\"]" : selector;
-			const owner = root?.matches?.(".content-item") ? root : null;
-			const links = [];
-			if (root?.matches?.(selector)) links.push(root);
-			links.push(...qsa(root, relativeSelector));
-			links.filter((link) => {
-				if (owner && link.closest?.(".content-item") !== owner) return false;
-				if (options.skipRemote && (link.matches?.("[data-xns-remote]") || link.closest?.("[data-xns-remote]"))) return false;
-				return true;
-			}).forEach((link) => {
+			if (!root) return;
+			const isAnchorRoot = root.localName === "a";
+			const anchors = root.getElementsByTagName("a");
+			if (!isAnchorRoot && anchors.length === 0) return;
+			const isPreviewRoot = Boolean(root.classList.contains("xns-preview-content") || root.closest(".xns-preview-content"));
+			const owner = root.classList.contains("content-item") ? root : null;
+			const processLink = (link) => {
+				const dataHref = link.getAttribute("data-href");
+				const href = link.getAttribute("href");
+				if (!(dataHref?.startsWith("nsapp://vote") || href?.startsWith("nsapp://vote"))) return;
+				if (!isPreviewRoot && !link.closest(".xns-preview-content")) return;
+				if (owner && link.closest(".content-item") !== owner) return;
+				if (options.skipRemote && (link.hasAttribute("data-xns-remote") || link.closest("[data-xns-remote]"))) return;
 				if (link.dataset.xnsVoteBound === "true") return;
 				const voteId = getVoteIdFromLink(link);
 				if (voteId === null) return;
 				link.dataset.xnsVoteBound = "true";
 				scheduleVoteInfo(link, voteId);
-			});
+			};
+			if (isAnchorRoot) processLink(root);
+			for (let i = 0; i < anchors.length; i += 1) processLink(anchors[i]);
 		}
 		function getVoteStatus(panel) {
 			let status = qs(panel, ".xns-vote-status");
@@ -4539,24 +4616,35 @@
 				children: []
 			};
 		}
+		let scratchTemplate = null;
 		function materializeCommentNode(record) {
 			if (record?.node) return record.node;
 			if (typeof record?.html !== "string" || !record.html) return null;
-			const template = documentObj.createElement("template");
-			template.innerHTML = record.html;
-			record.node = template.content.firstElementChild || null;
-			restoreDeferredImageSources(record.node);
-			return record.node;
+			if (!scratchTemplate) scratchTemplate = documentObj.createElement("template");
+			scratchTemplate.innerHTML = record.html;
+			const node = scratchTemplate.content.firstElementChild || null;
+			if (node) node.remove();
+			record.node = node;
+			if (node && record.html.includes("data-xns-deferred-src")) restoreDeferredImageSources(node);
+			return node;
 		}
 		function restoreDeferredImageSources(root) {
-			const images = [];
-			if (root?.localName === "img") images.push(root);
-			images.push(...qsa(root, "img[data-xns-deferred-src]"));
-			images.forEach((image) => {
+			if (!root) return;
+			if (root.localName === "img") {
+				const source = root.getAttribute("data-xns-deferred-src");
+				if (source !== null) {
+					if (source && !root.getAttribute("src")) root.setAttribute("src", source);
+					root.removeAttribute("data-xns-deferred-src");
+				}
+			}
+			const images = root.getElementsByTagName("img");
+			for (let i = 0; i < images.length; i += 1) {
+				const image = images[i];
 				const source = image.getAttribute("data-xns-deferred-src");
+				if (source === null) continue;
 				if (source && !image.getAttribute("src")) image.setAttribute("src", source);
 				image.removeAttribute("data-xns-deferred-src");
-			});
+			}
 		}
 		function releaseCommentNode(record) {
 			if (record && !record.current) record.node = null;
@@ -4966,10 +5054,9 @@
 				return true;
 			});
 		}
-		function installPreviewAnsiBlocks(root, options = {}) {
-			queryPreviewContent(root, ".xns-preview-content pre", options).forEach(renderAnsiCodeBlock);
-		}
 		function installPreviewMagicTabs(root, options = {}) {
+			if (!root) return;
+			if (!root.classList.contains("nsk-magic-tabs") && root.getElementsByClassName("nsk-magic-tabs").length === 0) return;
 			queryPreviewContent(root, ".xns-preview-content .nsk-magic-tabs", options).forEach((tabs) => {
 				const host = tabs;
 				if (host.dataset.xnsMagicTabsBound === "true") return;
@@ -5009,6 +5096,7 @@
 			return /^:::\s*tab-item(?:\s+(.+?))?\s*$/i.exec(text)?.[1]?.trim() || "标签页";
 		}
 		function installPreviewMarkdownTabs(root, options = {}) {
+			if (!root || !(root.textContent || "").includes(":::: tabs")) return;
 			queryPreviewContent(root, ".xns-preview-content .post-content, .xns-preview-content article.post-content", options).forEach((content) => {
 				const host = content;
 				if (host.dataset.xnsTabsBound === "true") return;
@@ -5105,46 +5193,55 @@
 			});
 			return fallbackCopyText(text) ? Promise.resolve() : Promise.reject(new Error("copy failed"));
 		}
-		function installPreviewCodeBlocks(root, options = {}) {
-			queryPreviewContent(root, ".xns-preview-content pre", options).forEach((pre) => {
-				const host = pre;
-				if (host.dataset.xnsCodeBound === "true") return;
-				const code = qs(pre, ":scope > code") || qs(pre, "code");
-				if (!code) return;
-				host.dataset.xnsCodeBound = "true";
-				host.classList.add("xns-code-block");
-				const button = createElement("button", "xns-code-copy-btn", "复制");
-				button.type = "button";
-				button.setAttribute("aria-label", "复制代码");
-				button.addEventListener("click", (event) => {
-					event.preventDefault();
-					event.stopPropagation();
-					const text = code.innerText ?? code.textContent ?? "";
-					button.disabled = true;
-					copyText(text).then(() => {
-						button.textContent = "已复制";
+		function installPreviewCodeBlockElement(pre) {
+			const host = pre;
+			if (host.dataset.xnsCodeBound === "true") return;
+			const code = qs(pre, ":scope > code") || qs(pre, "code");
+			if (!code) return;
+			host.dataset.xnsCodeBound = "true";
+			host.classList.add("xns-code-block");
+			const button = createElement("button", "xns-code-copy-btn", "复制");
+			button.type = "button";
+			button.setAttribute("aria-label", "复制代码");
+			button.addEventListener("click", (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				const text = code.innerText ?? code.textContent ?? "";
+				button.disabled = true;
+				copyText(text).then(() => {
+					button.textContent = "已复制";
+					button.classList.remove("xns-copy-failed");
+				}).catch(() => {
+					button.textContent = "复制失败";
+					button.classList.add("xns-copy-failed");
+				}).finally(() => {
+					windowObj.setTimeout(() => {
+						if (!button.isConnected) return;
+						button.disabled = false;
+						button.textContent = "复制";
 						button.classList.remove("xns-copy-failed");
-					}).catch(() => {
-						button.textContent = "复制失败";
-						button.classList.add("xns-copy-failed");
-					}).finally(() => {
-						windowObj.setTimeout(() => {
-							if (!button.isConnected) return;
-							button.disabled = false;
-							button.textContent = "复制";
-							button.classList.remove("xns-copy-failed");
-						}, 2e3);
-					});
+					}, 2e3);
 				});
-				host.appendChild(button);
 			});
+			host.appendChild(button);
+		}
+		function installPreviewCodeBlocks(root, options = {}) {
+			if (!root) return;
+			if (root.localName !== "pre" && root.getElementsByTagName("pre").length === 0) return;
+			queryPreviewContent(root, ".xns-preview-content pre", options).forEach(installPreviewCodeBlockElement);
 		}
 		function installPreviewFeatures(root, options = {}) {
+			if (!root) return;
 			installPreviewMagicTabs(root, options);
 			installPreviewMarkdownTabs(root, options);
-			installPreviewAnsiBlocks(root, options);
+			if (root.localName === "pre" || root.getElementsByTagName("pre").length > 0) {
+				const pres = queryPreviewContent(root, ".xns-preview-content pre", options);
+				for (let i = 0; i < pres.length; i += 1) {
+					renderAnsiCodeBlock(pres[i]);
+					installPreviewCodeBlockElement(pres[i]);
+				}
+			}
 			installPreviewImageFallback(root, options);
-			installPreviewCodeBlocks(root, options);
 			installPreviewVotePanels(root, options);
 		}
 		return Object.freeze({
@@ -5191,44 +5288,72 @@
 			item.removeAttribute("data-xns-source-page");
 			THREAD_LAYOUT_PROPERTIES.forEach((property) => item.style.removeProperty(property));
 		}
-		function setFloorLinkUrl(source, record, postId) {
+		const cachedOrigin = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "";
+		const DIGITS_RE = /^\d{1,15}$/;
+		function buildFloorHref(postId, page, floor) {
+			if (cachedOrigin && DIGITS_RE.test(postId) && Number.isSafeInteger(page) && page > 0 && Number.isSafeInteger(floor) && floor >= 0) return `${cachedOrigin}/post-${postId}-${page}#${floor}`;
+			return buildPostUrl(postId, page, floor)?.href || null;
+		}
+		function setFloorLinkUrl(source, record, postId, href) {
 			if (!source) return;
-			const url = buildPostUrl(postId, record.page, record.floor);
-			if (!url) return;
-			source.href = url.href;
+			const resolvedHref = href ?? buildFloorHref(postId, record.page, record.floor);
+			if (!resolvedHref) return;
+			source.href = resolvedHref;
 			source.target = "_blank";
 			source.rel = "noopener noreferrer";
-			source.title = `打开原楼层 #${record.floor}`;
-			source.setAttribute("aria-label", `打开原楼层 #${record.floor}`);
+			const label = `打开原楼层 #${record.floor}`;
+			source.title = label;
+			source.setAttribute("aria-label", label);
 		}
 		function addRemoteNote(record, postId, remote = record.node?.hasAttribute("data-xns-remote") === true) {
 			const node = record.node;
 			if (!node) return;
-			const floorLinks = qsa(node, ".floor-link-wrapper > .floor-link, .nsk-content-meta-info .floor-link");
-			const existing = floorLinks.find((link) => link.closest(".floor-link-wrapper")) || floorLinks[0] || null;
+			const rawLinks = node.getElementsByClassName("floor-link");
+			const floorLinks = [];
+			let existing = null;
+			let wrapper = null;
+			for (let i = 0; i < rawLinks.length; i += 1) {
+				const link = rawLinks[i];
+				const parent = link.parentElement;
+				const inWrapper = Boolean(parent?.classList.contains("floor-link-wrapper"));
+				if (inWrapper || link.closest(".nsk-content-meta-info")) {
+					floorLinks.push(link);
+					if (!existing || inWrapper && !wrapper) {
+						existing = link;
+						wrapper = inWrapper ? parent : null;
+					}
+				}
+			}
+			const href = buildFloorHref(postId, record.page, record.floor);
 			if (!remote) {
-				floorLinks.forEach((link) => setFloorLinkUrl(link, record, postId));
+				for (let i = 0; i < floorLinks.length; i += 1) setFloorLinkUrl(floorLinks[i], record, postId, href);
 				return;
 			}
-			const meta = qs(node, ":scope > .nsk-content-meta-info");
 			let source = existing;
-			let wrapper = source?.closest(".floor-link-wrapper") ?? null;
 			if (!source) {
+				let meta = null;
+				for (let child = node.firstElementChild; child; child = child.nextElementSibling) if (child.classList.contains("nsk-content-meta-info")) {
+					meta = child;
+					break;
+				}
 				wrapper = createElement("div", "floor-link-wrapper");
 				source = createElement("a", "floor-link", `#${record.floor}`);
 				wrapper.appendChild(source);
 				(meta || node).appendChild(wrapper);
+				setFloorLinkUrl(source, record, postId, href);
 			} else {
 				source.textContent = `#${record.floor}`;
-				wrapper = wrapper || (() => {
-					const created = createElement("div", "floor-link-wrapper");
-					source?.replaceWith(created);
-					created.appendChild(source);
-					return created;
-				})();
+				if (!wrapper) {
+					wrapper = source.closest(".floor-link-wrapper");
+					if (!wrapper) {
+						const created = createElement("div", "floor-link-wrapper");
+						source.replaceWith(created);
+						created.appendChild(source);
+						wrapper = created;
+					}
+				}
+				for (let i = 0; i < floorLinks.length; i += 1) setFloorLinkUrl(floorLinks[i], record, postId, href);
 			}
-			setFloorLinkUrl(source, record, postId);
-			qsa(node, ".floor-link-wrapper > .floor-link, .nsk-content-meta-info .floor-link").forEach((link) => setFloorLinkUrl(link, record, postId));
 			wrapper?.classList.add("xns-remote-floor-link");
 		}
 		return Object.freeze({
@@ -5290,15 +5415,27 @@
 	}).format;
 	var THREAD_STEP = 18;
 	var THREAD_LINE_WIDTH = 3;
+	var INDENT_VALUES = Array.from({ length: 9 }, (_, level) => `${level * THREAD_STEP}px`);
+	var STOP_X_VALUES = Array.from({ length: 8 }, (_, level) => `${level * THREAD_STEP + 6}px`);
+	var THREAD_COLUMN_CACHE = new Array(256);
+	THREAD_COLUMN_CACHE[0] = "none";
 	function threadColumnImage(levels) {
-		const unique = Array.from(new Set(levels.filter((level) => level >= 0 && level <= 7))).sort((a, b) => a - b);
-		if (!unique.length) return "none";
+		let mask = 0;
+		for (let i = 0; i < levels.length; i += 1) {
+			const level = levels[i];
+			if (level >= 0 && level <= 7) mask |= 1 << level;
+		}
+		let cached = THREAD_COLUMN_CACHE[mask];
+		if (cached !== void 0) return cached;
 		const stops = [];
-		unique.forEach((level) => {
+		for (let level = 0; level <= 7; level += 1) {
+			if ((mask & 1 << level) === 0) continue;
 			const x = level * THREAD_STEP + 6;
 			stops.push(`transparent ${x}px`, `var(--xns-thread-line) ${x}px`, `var(--xns-thread-line) ${x + THREAD_LINE_WIDTH}px`, `transparent ${x + THREAD_LINE_WIDTH}px`);
-		});
-		return `linear-gradient(to right, ${stops.join(", ")})`;
+		}
+		cached = `linear-gradient(to right, ${stops.join(", ")})`;
+		THREAD_COLUMN_CACHE[mask] = cached;
+		return cached;
 	}
 	function createPreviewRenderer({ document, windowObj, state, pageInfo, selectors, qs, qsa, createElement, clearElement, getPostInfo, buildPostUrl, getDocState, getCommentId, getSsrCommentCounts, safeCount, sanitizeImportedNode, materializeCommentNode, getDirectCommentMenu, ensurePreviewMenu, stripRenderArtifacts, flattenReplyTree, createCommentVirtualizer, addRemoteNote, formatPageStatus, openPreviewEditor }) {
 		function ensurePreviewEditOption(node, record) {
@@ -5337,15 +5474,27 @@
 		}
 		function applyThreadGeometry(node, record, depth, thread) {
 			const level = threadLevel(Math.max(0, depth));
+			const wasChild = node.classList.contains("xns-comment-child");
 			node.setAttribute("data-xns-depth", String(level));
-			node.style.setProperty("--xns-indent", `${level * THREAD_STEP}px`);
 			node.classList.toggle("xns-comment-root", level === 0);
 			node.classList.toggle("xns-comment-child", level > 0);
 			node.classList.toggle("xns-comment-leaf", level > 0 && !record.children?.length);
-			const full = thread ? thread.full : Array.from({ length: level }, (_, index) => index);
-			node.style.setProperty("--xns-thread-columns", threadColumnImage(full));
+			if (level === 0) {
+				if (wasChild) {
+					node.style.setProperty("--xns-indent", "0px");
+					node.style.setProperty("--xns-thread-columns", "none");
+					node.style.setProperty("--xns-thread-stop-x", "6px");
+					node.style.setProperty("--xns-thread-stop-width", "0px");
+				}
+				return;
+			}
+			node.style.setProperty("--xns-indent", INDENT_VALUES[level] ?? `${level * THREAD_STEP}px`);
+			let columns;
+			if (thread) columns = threadColumnImage(thread.full);
+			else columns = THREAD_COLUMN_CACHE[(1 << Math.min(level, 8)) - 1] ?? threadColumnImage(Array.from({ length: level }, (_, index) => index));
+			node.style.setProperty("--xns-thread-columns", columns);
 			const stop = thread ? thread.stop : -1;
-			node.style.setProperty("--xns-thread-stop-x", `${(stop >= 0 ? stop : 0) * THREAD_STEP + 6}px`);
+			node.style.setProperty("--xns-thread-stop-x", stop >= 0 ? STOP_X_VALUES[stop] ?? `${stop * THREAD_STEP + 6}px` : "6px");
 			node.style.setProperty("--xns-thread-stop-width", stop >= 0 ? `${THREAD_LINE_WIDTH}px` : "0px");
 		}
 		function updateThreadGeometry(node, entry) {
@@ -5353,9 +5502,10 @@
 			applyThreadGeometry(node, entry.record, entry.depth ?? 0, entry.thread);
 		}
 		function prepareCommentRecord(record, depth, thread) {
+			const wasFresh = !record.node && !record.current;
 			const node = materializeCommentNode(record);
 			if (!node) return null;
-			stripRenderArtifacts(record.node);
+			if (!wasFresh) stripRenderArtifacts(record.node);
 			node.setAttribute("data-xns-floor", String(record.floor));
 			if (!record.current) {
 				node.setAttribute("data-xns-remote", "true");

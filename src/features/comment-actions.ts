@@ -91,14 +91,42 @@ function createCommentActions({
     ['quote', '引用', '❝', false],
     ['reply', '回复', '↩', false],
   ];
-  const MENU_ITEMS_SELECTOR = ':scope > .menu-item';
+  const ACTION_LABELS: Record<PreviewActionKey, string> = {
+    like: '点赞',
+    chicken: '加鸡腿',
+    dislike: '反对',
+    favorite: '收藏',
+    quote: '引用',
+    reply: '回复',
+  };
+  const ACTION_BITS: Record<PreviewActionKey, number> = {
+    like: 1,
+    chicken: 2,
+    dislike: 4,
+    favorite: 8,
+    quote: 16,
+    reply: 32,
+  };
+  const DIRECT_ACTION_MAP: Record<string, PreviewActionKey> = {
+    like: 'like',
+    upvote: 'like',
+    chicken: 'chicken',
+    freelike: 'chicken',
+    dislike: 'dislike',
+    downvote: 'dislike',
+    favorite: 'favorite',
+    favourite: 'favorite',
+    collection: 'favorite',
+    quote: 'quote',
+    reply: 'reply',
+  };
   // 互动结果不能只存在 DOM 上：虚拟列表会重建楼层节点，状态会随节点一起丢失。
   // 这里按评论/帖子维度记账，节点重建后重新套用到菜单上。
   const ACTION_FLAGS: Record<InteractionActionKey, 'liked' | 'chickened' | 'disliked' | 'collected'> = { like: 'liked', chicken: 'chickened', dislike: 'disliked', favorite: 'collected' };
   const ACTION_COUNTS: Record<InteractionActionKey, 'like' | 'chicken' | 'dislike' | 'favorite'> = { like: 'like', chicken: 'chicken', dislike: 'dislike', favorite: 'favorite' };
   const interactionStates = new Map<string, InteractionEntry>();
 
-  function getInteractionKey(action: InteractionActionKey, comment?: Element | null): string | null {
+  function getInteractionKey(action: InteractionActionKey, comment?: Element | null, knownCommentId?: number | null): string | null {
     if (action === 'favorite') {
       const modal = state.modal;
       const postId = safePositiveInt(comment?.getAttribute?.('data-xns-post-id') || '')
@@ -106,14 +134,19 @@ function createCommentActions({
         || safePositiveInt(pageInfo?.postId || '');
       return postId === null ? null : `post:${postId}`;
     }
-    const commentId = comment ? getCommentId(comment) : null;
+    const commentId = knownCommentId !== undefined ? knownCommentId : (comment ? getCommentId(comment) : null);
     return commentId === null ? null : `comment:${commentId}:${action}`;
   }
 
   // 首次遇到某个目标时用 SSR 数据播种（官方就是用 SSR 里的 upvoted/liked/disliked/collected 高亮）；
   // 之后一律以操作结果为准，避免 SSR 的旧快照把已经操作过的状态盖回去。
-  function getInteractionState(action: InteractionActionKey, comment?: Element | null, counts: SsrCommentCounts | null = null): InteractionEntry | null {
-    const key = getInteractionKey(action, comment);
+  function getInteractionState(
+    action: InteractionActionKey,
+    comment?: Element | null,
+    counts: SsrCommentCounts | null = null,
+    knownCommentId?: number | null,
+  ): InteractionEntry | null {
+    const key = getInteractionKey(action, comment, knownCommentId);
     if (!key) return null;
     let entry = interactionStates.get(key);
     if (!entry) {
@@ -135,25 +168,59 @@ function createCommentActions({
     return entry;
   }
 
+  function findMenuCountElement(menuItem: Element): Element | null {
+    let numericSpan: Element | null = null;
+    for (let child = menuItem.firstElementChild; child; child = child.nextElementSibling) {
+      if (child.classList.contains('xns-action-count')) return child;
+      if (!numericSpan && child.localName === 'span' && /^\d+$/.test((child.textContent || '').trim())) {
+        numericSpan = child;
+      }
+    }
+    return numericSpan;
+  }
+
   function applyInteractionState(menuItem: Element, entry: InteractionEntry | null): void {
-    menuItem.classList.toggle('xns-action-done', Boolean(entry?.done));
-    const countNode = qs(menuItem, ':scope > .xns-action-count') || getMenuCountElement(menuItem);
+    const done = Boolean(entry?.done);
+    if (done) menuItem.classList.add('xns-action-done');
+    else if (menuItem.classList.contains('xns-action-done')) menuItem.classList.remove('xns-action-done');
     const count = entry && typeof entry.count === 'number' && Number.isFinite(entry.count) && entry.count >= 0 ? entry.count : null;
-    if (countNode && count !== null) countNode.textContent = String(count);
+    if (count === null) return;
+    const countNode = findMenuCountElement(menuItem);
+    if (countNode) countNode.textContent = String(count);
   }
 
   function getDirectCommentMenu(comment?: Element | null): Element | null {
-    return Array.from(comment?.children || []).find((child) => child.matches?.('.comment-menu, .comment-actions')) || null;
+    if (!comment) return null;
+    for (let child = comment.firstElementChild; child; child = child.nextElementSibling) {
+      if (child.classList.contains('comment-menu') || child.classList.contains('comment-actions')) return child;
+    }
+    return null;
   }
 
   function getMenuActionKey(menuItem?: Element | null): PreviewActionKey | '' {
-    const node = menuItem as HTMLElement | null | undefined;
+    if (!menuItem) return '';
+    const node = menuItem as HTMLElement;
+    const xnsAction = node.dataset?.xnsAction;
+    if (xnsAction) {
+      const hit = DIRECT_ACTION_MAP[xnsAction];
+      if (hit) return hit;
+    }
+    const rawAction = node.dataset?.action;
+    if (rawAction) {
+      const hit = DIRECT_ACTION_MAP[rawAction] || DIRECT_ACTION_MAP[rawAction.toLowerCase()];
+      if (hit) return hit;
+    }
+    const rawType = node.dataset?.type;
+    if (rawType) {
+      const hit = DIRECT_ACTION_MAP[rawType] || DIRECT_ACTION_MAP[rawType.toLowerCase()];
+      if (hit) return hit;
+    }
     const values = [
-      node?.dataset?.action,
-      node?.dataset?.type,
-      menuItem?.getAttribute?.('title'),
-      menuItem?.getAttribute?.('aria-label'),
-      menuItem?.textContent,
+      rawAction,
+      rawType,
+      menuItem.getAttribute?.('title'),
+      menuItem.getAttribute?.('aria-label'),
+      menuItem.textContent,
     ].filter(Boolean).join(' ').toLowerCase();
     if (/\b(like|upvote)\b|点赞/.test(values)) return 'like';
     if (/\b(chicken|freelike)\b|鸡腿|投喂/.test(values)) return 'chicken';
@@ -181,14 +248,12 @@ function createCommentActions({
 
   function createPreviewMenu(includeFavorite = true): HTMLElement {
     const menu = createElement('div', 'comment-menu xns-preview-menu');
-    PREVIEW_ACTIONS
-      .filter(([key]) => includeFavorite || key !== 'favorite')
-      .forEach((action) => menu.appendChild(createPreviewMenuItem(action)));
+    for (let i = 0; i < PREVIEW_ACTIONS.length; i += 1) {
+      const action = PREVIEW_ACTIONS[i];
+      if (!includeFavorite && action[0] === 'favorite') continue;
+      menu.appendChild(createPreviewMenuItem(action));
+    }
     return menu;
-  }
-
-  function getMenuCountElement(menuItem: Element): Element | null {
-    return qsa(menuItem, ':scope > span').find((node) => /^\d+$/.test((node.textContent || '').trim())) || null;
   }
 
   function ensurePreviewMenu(comment: Element, options: PreviewMenuOptions = {}): Element | null {
@@ -199,42 +264,50 @@ function createCommentActions({
       comment.appendChild(menu);
     }
     menu.classList.add('comment-menu', 'xns-preview-menu');
-    let menuItems = qsa(menu, MENU_ITEMS_SELECTOR);
-    if (!includeFavorite) {
-      menuItems = menuItems.filter((item) => {
-        if (getMenuActionKey(item) === 'favorite') {
-          // 不真删：帖子页切回原版时复原的是同一个官方节点，删掉就再也拿不回来了。
-          (item as HTMLElement).dataset.xnsMenuHidden = 'true';
-          return false;
-        }
-        return true;
-      });
-    }
-    const existingActions = new Set(menuItems.map(getMenuActionKey).filter(Boolean));
-    PREVIEW_ACTIONS
-      .filter(([key]) => includeFavorite || key !== 'favorite')
-      .filter(([key]) => !existingActions.has(key))
-      .forEach((action) => {
-        const item = createPreviewMenuItem(action);
-        menu.appendChild(item);
-        menuItems.push(item);
-      });
-    menuItems.forEach((item) => {
+    const items: HTMLElement[] = [];
+    const actions: Array<PreviewActionKey | ''> = [];
+    let existingMask = 0;
+    for (let child = menu.firstElementChild; child; child = child.nextElementSibling) {
+      if (!child.classList.contains('menu-item')) continue;
+      const item = child as HTMLElement;
       const action = getMenuActionKey(item);
+      if (!includeFavorite && action === 'favorite') {
+        // 不真删：帖子页切回原版时复原的是同一个官方节点，删掉就再也拿不回来了。
+        item.dataset.xnsMenuHidden = 'true';
+        continue;
+      }
+      if (action) existingMask |= ACTION_BITS[action];
+      items.push(item);
+      actions.push(action);
+    }
+    const targetMask = includeFavorite ? 63 : (63 ^ ACTION_BITS.favorite);
+    if ((existingMask & targetMask) !== targetMask) {
+      for (let i = 0; i < PREVIEW_ACTIONS.length; i += 1) {
+        const def = PREVIEW_ACTIONS[i];
+        const key = def[0];
+        if (!includeFavorite && key === 'favorite') continue;
+        if (existingMask & ACTION_BITS[key]) continue;
+        const item = createPreviewMenuItem(def);
+        menu.appendChild(item);
+        items.push(item);
+        actions.push(key);
+      }
+    }
+    const counts = options.counts || null;
+    const commentId = getCommentId(comment);
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const action = actions[i];
       if (action) {
-        (item as HTMLElement).dataset.xnsAction = action;
-        const actionMeta = PREVIEW_ACTIONS.find(([key]) => key === action);
-        if (!item.hasAttribute('aria-label')) item.setAttribute('aria-label', actionMeta?.[1] || action);
+        if (item.dataset.xnsAction !== action) item.dataset.xnsAction = action;
+        if (!item.hasAttribute('aria-label')) item.setAttribute('aria-label', ACTION_LABELS[action]);
       }
       if (!item.hasAttribute('role')) item.setAttribute('role', 'button');
-      if (!item.hasAttribute('tabindex')) (item as HTMLElement).tabIndex = 0;
-    });
-    const counts = options.counts || null;
-    menuItems.forEach((item) => {
-      const action = getMenuActionKey(item);
-      if (!action || !isInteractionAction(action)) return;
-      applyInteractionState(item, getInteractionState(action, comment, counts));
-    });
+      if (!item.hasAttribute('tabindex')) item.tabIndex = 0;
+      if (action && isInteractionAction(action)) {
+        applyInteractionState(item, getInteractionState(action, comment, counts, commentId));
+      }
+    }
     return menu;
   }
 

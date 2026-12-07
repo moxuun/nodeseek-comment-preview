@@ -183,26 +183,29 @@ function createVoteFeature({
   }
 
   function installPreviewVotePanels(root: Element | null | undefined, options: { skipRemote?: boolean } = {}): void {
-    const selector = '.xns-preview-content a[data-href^="nsapp://vote"], .xns-preview-content a[href^="nsapp://vote"]';
-    const isPreviewRoot = root?.matches?.('.xns-preview-content') || root?.closest?.('.xns-preview-content');
-    const relativeSelector = isPreviewRoot
-      ? 'a[data-href^="nsapp://vote"], a[href^="nsapp://vote"]'
-      : selector;
-    const owner = root?.matches?.('.content-item') ? root : null;
-    const links: HTMLElement[] = [];
-    if (root?.matches?.(selector)) links.push(root as HTMLElement);
-    links.push(...qsa<HTMLAnchorElement>(root, relativeSelector));
-    links.filter((link) => {
-      if (owner && link.closest?.('.content-item') !== owner) return false;
-      if (options.skipRemote && (link.matches?.('[data-xns-remote]') || link.closest?.('[data-xns-remote]'))) return false;
-      return true;
-    }).forEach((link) => {
+    if (!root) return;
+    const isAnchorRoot = root.localName === 'a';
+    const anchors = root.getElementsByTagName('a');
+    if (!isAnchorRoot && anchors.length === 0) return;
+    const isPreviewRoot = Boolean(root.classList.contains('xns-preview-content') || root.closest('.xns-preview-content'));
+    const owner = root.classList.contains('content-item') ? root : null;
+    const processLink = (link: HTMLElement): void => {
+      const dataHref = link.getAttribute('data-href');
+      const href = link.getAttribute('href');
+      if (!(dataHref?.startsWith('nsapp://vote') || href?.startsWith('nsapp://vote'))) return;
+      if (!isPreviewRoot && !link.closest('.xns-preview-content')) return;
+      if (owner && link.closest('.content-item') !== owner) return;
+      if (options.skipRemote && (link.hasAttribute('data-xns-remote') || link.closest('[data-xns-remote]'))) return;
       if (link.dataset.xnsVoteBound === 'true') return;
       const voteId = getVoteIdFromLink(link);
       if (voteId === null) return;
       link.dataset.xnsVoteBound = 'true';
       scheduleVoteInfo(link, voteId);
-    });
+    };
+    if (isAnchorRoot) processLink(root as HTMLElement);
+    for (let i = 0; i < anchors.length; i += 1) {
+      processLink(anchors[i] as HTMLElement);
+    }
   }
 
   function getVoteStatus(panel: Element): HTMLElement {

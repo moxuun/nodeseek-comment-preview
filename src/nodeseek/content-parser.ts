@@ -142,27 +142,41 @@ function getCommentRecord(item: Element, postId: string, page: number, index: nu
   };
 }
 
+let scratchTemplate: HTMLTemplateElement | null = null;
+
 function materializeCommentNode(record: CommentRecord | null | undefined): Element | null {
   if (record?.node) return record.node;
   if (typeof record?.html !== 'string' || !record.html) return null;
-  const template = documentObj.createElement('template');
-  template.innerHTML = record.html;
-  record.node = template.content.firstElementChild || null;
-  restoreDeferredImageSources(record.node);
-  return record.node;
+  if (!scratchTemplate) scratchTemplate = documentObj.createElement('template');
+  scratchTemplate.innerHTML = record.html;
+  const node = scratchTemplate.content.firstElementChild || null;
+  if (node) node.remove();
+  record.node = node;
+  if (node && record.html.includes('data-xns-deferred-src')) {
+    restoreDeferredImageSources(node);
+  }
+  return node;
 }
 
 // 远端评论进入活动窗口时必须先恢复图片源地址，再交给图片灯箱/内容增强绑定事件。
 // 否则节点虽然已经物化，浏览器仍会把 data-xns-deferred-src 当作没有 src，显示破图占位。
 function restoreDeferredImageSources(root: Element | null): void {
-  const images: Element[] = [];
-  if (root?.localName === 'img') images.push(root);
-  images.push(...qsa(root, 'img[data-xns-deferred-src]'));
-  images.forEach((image) => {
+  if (!root) return;
+  if (root.localName === 'img') {
+    const source = root.getAttribute('data-xns-deferred-src');
+    if (source !== null) {
+      if (source && !root.getAttribute('src')) root.setAttribute('src', source);
+      root.removeAttribute('data-xns-deferred-src');
+    }
+  }
+  const images = root.getElementsByTagName('img');
+  for (let i = 0; i < images.length; i += 1) {
+    const image = images[i];
     const source = image.getAttribute('data-xns-deferred-src');
+    if (source === null) continue;
     if (source && !image.getAttribute('src')) image.setAttribute('src', source);
     image.removeAttribute('data-xns-deferred-src');
-  });
+  }
 }
 
 function releaseCommentNode(record: CommentRecord | null | undefined): void {
