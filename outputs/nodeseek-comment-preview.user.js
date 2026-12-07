@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nodeseek楼中楼预览
 // @namespace    https://www.nodeseek.com/
-// @version      0.5.105
+// @version      0.5.106
 // @author       moxuun
 // @description  楼中楼、虚拟楼层流、原版评论布局、ANSI 代码块和标签页渲染、代码块复制、更窄灰色边缘、帖子回复、分页并发加载、图片灯箱和 V2Next 式预览刷新/滚动控制。
 // @license      MIT
@@ -1992,38 +1992,77 @@
 	var installPreviewVotePanels = (root, options) => xnsVoteFeature.installPreviewVotePanels(root, options);
 	var handleVoteClick = (event) => xnsVoteFeature.handleVoteClick(event);
 	function buildReplyTree(records) {
-		const byFloor = new Map(records.map((record) => [record.floor, record]));
-		records.forEach((record) => {
+		const n = records.length;
+		if (n === 0) return [];
+		const floorToIdx = new Map();
+		for (let i = 0; i < n; i += 1) {
+			const record = records[i];
+			floorToIdx.set(record.floor, i);
 			record.parent = null;
 			record.children = [];
-		});
-		records.forEach((record) => {
-			const target = record.reply?.targetFloor ? byFloor.get(record.reply.targetFloor) : null;
-			if (target && target !== record && !record.pinned) {
+		}
+		const parentIdx = new Int32Array(n).fill(-1);
+		for (let i = 0; i < n; i += 1) {
+			const record = records[i];
+			if (record.pinned) continue;
+			const targetFloor = record.reply?.targetFloor;
+			if (!targetFloor) continue;
+			const targetIdx = floorToIdx.get(targetFloor);
+			if (targetIdx !== void 0 && targetIdx !== i) {
+				const target = records[targetIdx];
 				record.parent = target;
+				parentIdx[i] = targetIdx;
 				target.children.push(record);
 			}
-		});
-		records.forEach((record) => {
-			if (!record.parent) return;
-			const seen = new Set([record]);
-			let ancestor = record.parent;
-			while (ancestor && !seen.has(ancestor)) {
-				seen.add(ancestor);
-				ancestor = ancestor.parent;
+		}
+		const state = new Int32Array(n);
+		const path = new Int32Array(n);
+		for (let i = 0; i < n; i += 1) {
+			if (parentIdx[i] < 0) {
+				state[i] = -1;
+				continue;
 			}
-			if (!ancestor) return;
-			const parent = record.parent;
-			const index = parent.children.indexOf(record);
-			if (index >= 0) parent.children.splice(index, 1);
-			record.parent = null;
-		});
-		const order = (record) => record.page * 1e5 + record.index;
-		records.forEach((record) => record.children.sort((a, b) => order(a) - order(b)));
-		return records.filter((record) => !record.parent).sort((a, b) => {
+			if (state[i] === -1) continue;
+			const passId = i + 1;
+			let cur = i;
+			let pathLen = 0;
+			let cyclic = false;
+			while (cur >= 0) {
+				const st = state[cur];
+				if (st === -1) break;
+				if (st === passId) {
+					cyclic = true;
+					break;
+				}
+				state[cur] = passId;
+				path[pathLen] = cur;
+				pathLen += 1;
+				cur = parentIdx[cur];
+			}
+			if (cyclic) {
+				const record = records[i];
+				const parent = record.parent;
+				if (parent) {
+					const index = parent.children.indexOf(record);
+					if (index >= 0) parent.children.splice(index, 1);
+				}
+				record.parent = null;
+				parentIdx[i] = -1;
+				state[i] = -1;
+			} else for (let k = 0; k < pathLen; k += 1) state[path[k]] = -1;
+		}
+		const compareOrder = (a, b) => a.page * 1e5 + a.index - (b.page * 1e5 + b.index);
+		const roots = [];
+		for (let i = 0; i < n; i += 1) {
+			const record = records[i];
+			if (record.children.length > 1) record.children.sort(compareOrder);
+			if (!record.parent) roots.push(record);
+		}
+		if (roots.length > 1) roots.sort((a, b) => {
 			if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-			return order(a) - order(b);
+			return compareOrder(a, b);
 		});
+		return roots;
 	}
 	var THREAD_LEVEL_LIMIT = 8;
 	function threadLevel(depth) {
@@ -2032,45 +2071,77 @@
 	function threadColumn(depth) {
 		return Math.min(depth, 7);
 	}
+	var EMPTY_FULL = [];
 	function flattenReplyTree(records) {
 		const flat = [];
-		const stack = buildReplyTree(records).slice().reverse().map((record) => ({
-			record,
+		const roots = buildReplyTree(records);
+		const stack = [];
+		for (let i = roots.length - 1; i >= 0; i -= 1) stack.push({
+			record: roots[i],
 			depth: 0,
 			thread: {
-				full: [],
+				full: EMPTY_FULL,
 				stop: -1
 			}
-		}));
-		while (stack.length) {
+		});
+		while (stack.length > 0) {
 			const entry = stack.pop();
-			if (!entry) continue;
 			flat.push(entry);
-			entry.record.children.slice().reverse().forEach((child, index) => {
-				const isLastChild = index === 0;
-				stack.push({
-					record: child,
-					depth: entry.depth + 1,
-					thread: {
-						full: isLastChild ? entry.thread.full : entry.thread.full.concat(threadColumn(entry.depth)),
-						stop: isLastChild ? threadColumn(entry.depth) : -1
-					}
-				});
+			const children = entry.record.children;
+			const childCount = children.length;
+			if (childCount === 0) continue;
+			const nextDepth = entry.depth + 1;
+			const col = threadColumn(entry.depth);
+			const parentFull = entry.thread.full;
+			stack.push({
+				record: children[childCount - 1],
+				depth: nextDepth,
+				thread: {
+					full: parentFull,
+					stop: col
+				}
 			});
+			if (childCount > 1) {
+				const nonLastThread = {
+					full: parentFull.length ? parentFull.concat(col) : [col],
+					stop: -1
+				};
+				for (let i = childCount - 2; i >= 0; i -= 1) stack.push({
+					record: children[i],
+					depth: nextDepth,
+					thread: nonLastThread
+				});
+			}
 		}
 		return flat;
 	}
+	function createRecordMerger(initial) {
+		const byFloor = new Map();
+		const records = [];
+		function add(group) {
+			if (!Array.isArray(group)) return records;
+			for (let i = 0; i < group.length; i += 1) {
+				const record = group[i];
+				if (!record) continue;
+				const key = record.floor;
+				const existingIndex = byFloor.get(key);
+				if (existingIndex === void 0) {
+					byFloor.set(key, records.length);
+					records.push(record);
+				} else if (record.current) records[existingIndex] = record;
+			}
+			return records;
+		}
+		if (initial) add(initial);
+		return {
+			records,
+			add
+		};
+	}
 	function mergeCommentRecords(...groups) {
-		const merged = new Map();
-		groups.forEach((records) => {
-			if (!Array.isArray(records)) return;
-			records.forEach((record) => {
-				if (!record) return;
-				const key = String(record.floor);
-				if (!merged.get(key) || record.current) merged.set(key, record);
-			});
-		});
-		return Array.from(merged.values());
+		const merger = createRecordMerger();
+		for (let i = 0; i < groups.length; i += 1) merger.add(groups[i]);
+		return merger.records;
 	}
 	function createPreferences({ windowObj, documentObj, state, storageKey, defaultMode, maxPage, defaultMaxPages }) {
 		const defaults = Object.freeze({
@@ -4535,15 +4606,15 @@
 		}
 		async function loadPreviewRecords(info, firstDocument, options = {}) {
 			const initialRecords = Array.isArray(options.initialRecords) ? options.initialRecords : null;
-			let records = mergeCommentRecords(initialRecords);
+			const merger = createRecordMerger(initialRecords);
 			const { loadedPages, failedPages, challengePages, truncated, totalPages, pageLimit } = await fetchPostPages(info, firstDocument, {
 				...options,
 				retainDocuments: false,
 				onPageLoaded: (page, root, progress) => {
 					if (initialRecords && page === info.page) return;
-					records = mergeCommentRecords(records, collectPageRecords(info, root, page));
+					merger.add(collectPageRecords(info, root, page));
 					options.onRecordsLoaded?.({
-						records,
+						records: merger.records,
 						...progress,
 						page,
 						loading: true
@@ -4552,7 +4623,7 @@
 				onPageFailed: (page, progress) => {
 					options.onPageFailed?.(page, progress);
 					options.onRecordsLoaded?.({
-						records,
+						records: merger.records,
 						...progress,
 						page,
 						loading: true
@@ -4560,7 +4631,7 @@
 				}
 			});
 			return {
-				records,
+				records: merger.records,
 				loadedPages,
 				failedPages,
 				challengePages,
@@ -5596,7 +5667,7 @@
 				const retryOnly = retryPages.length > 0;
 				this.failedPages = retryOnly ? [...retryPages] : [];
 				this.challengePages = retryOnly ? (options.initialChallengePages || []).filter((page) => retryPages.includes(Number(page))).map(Number) : [];
-				const remoteRecords = [];
+				const merger = createRecordMerger(this.records);
 				const updateProgress = (progress) => {
 					if (!progress || generation !== this.generation) return;
 					this.loadedPages = progress.loadedPages;
@@ -5604,7 +5675,7 @@
 					this.challengePages = [...progress.challengePages || []];
 					this.truncated = progress.truncated;
 					this.totalPages = progress.totalPages;
-					this.records = mergeCommentRecords(this.records, remoteRecords);
+					this.records = merger.records;
 					this.scheduleProgressiveRender(generation);
 				};
 				const fresh = options.noStore === true || options.refreshCurrentPage === true;
@@ -5623,8 +5694,9 @@
 					} : {},
 					signal,
 					onPageLoaded: (page, root, progress) => {
+						if (generation !== this.generation) return;
 						if (page !== this.info.page) {
-							remoteRecords.push(...this.collectRemoteRecords(root, page));
+							merger.add(this.collectRemoteRecords(root, page));
 							updateProgress(progress);
 						}
 					},
@@ -5637,7 +5709,7 @@
 				this.challengePages = challengePages;
 				this.truncated = truncated;
 				this.totalPages = totalPages;
-				this.records = mergeCommentRecords(this.records, remoteRecords);
+				this.records = merger.records;
 			}
 			scheduleProgressiveRender(generation) {
 				if (generation !== this.generation || appState.mode !== "thread" || this.progressiveTimer) return;

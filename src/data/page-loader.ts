@@ -1,4 +1,4 @@
-import { mergeCommentRecords } from '../comments/thread.js';
+import { createRecordMerger } from '../comments/thread.js';
 import { MAX_PAGE, PAGE_CONCURRENCY, PAGE_REQUEST_GAP } from '../core/config.js';
 import { getCommentItems } from '../core/dom.js';
 import { getMaxPage } from '../core/preferences.js';
@@ -252,15 +252,15 @@ function createPageLoader({
 
   async function loadPreviewRecords(info: PostInfo, firstDocument: Document, options: LoadPreviewOptions = {}): Promise<LoadPreviewResult> {
     const initialRecords = Array.isArray(options.initialRecords) ? options.initialRecords : null;
-    let records: CommentRecord[] = mergeCommentRecords(initialRecords);
+    const merger = createRecordMerger<CommentRecord>(initialRecords);
     const { loadedPages, failedPages, challengePages, truncated, totalPages, pageLimit } = await fetchPostPages(info, firstDocument, {
       ...options,
       retainDocuments: false,
       onPageLoaded: (page, root, progress) => {
         if (initialRecords && page === info.page) return;
-        records = mergeCommentRecords(records, collectPageRecords(info, root, page));
+        merger.add(collectPageRecords(info, root, page));
         options.onRecordsLoaded?.({
-          records,
+          records: merger.records,
           ...progress,
           page,
           loading: true,
@@ -269,7 +269,7 @@ function createPageLoader({
       onPageFailed: (page, progress) => {
         options.onPageFailed?.(page, progress);
         options.onRecordsLoaded?.({
-          records,
+          records: merger.records,
           ...progress,
           page,
           loading: true,
@@ -277,7 +277,7 @@ function createPageLoader({
       },
     });
     return {
-      records,
+      records: merger.records,
       loadedPages,
       failedPages,
       challengePages,

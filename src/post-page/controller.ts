@@ -1,4 +1,4 @@
-import { flattenReplyTree, mergeCommentRecords } from '../comments/thread.js';
+import { createRecordMerger, flattenReplyTree } from '../comments/thread.js';
 import { MAX_PAGE, SELECTORS, state } from '../core/config.js';
 import type { PostMode } from '../core/config.js';
 import { createElement, findCommentList, getCommentId, getCommentItems, getFloor, qs, qsa } from '../core/dom.js';
@@ -419,7 +419,7 @@ function createPostPageController({
       this.challengePages = retryOnly
         ? (options.initialChallengePages || []).filter((page) => retryPages.includes(Number(page))).map(Number)
         : [];
-      const remoteRecords: CommentRecord[] = [];
+      const merger = createRecordMerger<CommentRecord>(this.records);
       const updateProgress = (progress: PageProgress): void => {
         if (!progress || generation !== this.generation) return;
         this.loadedPages = progress.loadedPages;
@@ -427,7 +427,7 @@ function createPostPageController({
         this.challengePages = [...(progress.challengePages || [])];
         this.truncated = progress.truncated;
         this.totalPages = progress.totalPages;
-        this.records = mergeCommentRecords(this.records, remoteRecords);
+        this.records = merger.records;
         this.scheduleProgressiveRender(generation);
       };
       const fresh = options.noStore === true || options.refreshCurrentPage === true;
@@ -449,8 +449,9 @@ function createPostPageController({
         } : {}),
         signal,
         onPageLoaded: (page, root, progress) => {
+          if (generation !== this.generation) return;
           if (page !== this.info.page) {
-            remoteRecords.push(...this.collectRemoteRecords(root, page));
+            merger.add(this.collectRemoteRecords(root, page));
             updateProgress(progress);
           }
         },
@@ -464,7 +465,7 @@ function createPostPageController({
       this.truncated = truncated;
       this.totalPages = totalPages;
 
-      this.records = mergeCommentRecords(this.records, remoteRecords);
+      this.records = merger.records;
     }
 
     scheduleProgressiveRender(generation: number): void {

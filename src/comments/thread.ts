@@ -2,40 +2,86 @@ import type { CommentRecord } from '../nodeseek/content-parser.js';
 
 // 纯评论关系模型：不访问 DOM、不发请求，只根据楼层引用建立树。
 function buildReplyTree(records: CommentRecord[]): CommentRecord[] {
-  const byFloor = new Map<number, CommentRecord>(records.map((record) => [record.floor, record]));
-  records.forEach((record) => {
+  const n = records.length;
+  if (n === 0) return [];
+  const floorToIdx = new Map<number, number>();
+  for (let i = 0; i < n; i += 1) {
+    const record = records[i];
+    floorToIdx.set(record.floor, i);
     record.parent = null;
     record.children = [];
-  });
-  records.forEach((record) => {
-    const target = record.reply?.targetFloor ? byFloor.get(record.reply.targetFloor) : null;
-    if (target && target !== record && !record.pinned) {
+  }
+  const parentIdx = new Int32Array(n).fill(-1);
+  for (let i = 0; i < n; i += 1) {
+    const record = records[i];
+    if (record.pinned) continue;
+    const targetFloor = record.reply?.targetFloor;
+    if (!targetFloor) continue;
+    const targetIdx = floorToIdx.get(targetFloor);
+    if (targetIdx !== undefined && targetIdx !== i) {
+      const target = records[targetIdx];
       record.parent = target;
+      parentIdx[i] = targetIdx;
       target.children.push(record);
     }
-  });
+  }
   // 异常数据（两条楼层互相引用、多楼层成环）会形成没有根的环：环里的楼层永远进不了展示结果。
-  // 沿 parent 链回看，一旦发现环就把当前这条楼层的父子边降级成根节点，保证每条记录都能被渲染。
-  records.forEach((record) => {
-    if (!record.parent) return;
-    const seen = new Set<CommentRecord>([record]);
-    let ancestor: CommentRecord | null = record.parent;
-    while (ancestor && !seen.has(ancestor)) {
-      seen.add(ancestor);
-      ancestor = ancestor.parent;
+  // 用整型时间戳表（-1 = 已证明无环，>0 = 当前遍历轮次）实现 O(N) 破环，
+  // 且保持与按 records 顺序逐条回溯完全一致的破边语义，保证每条记录都能被渲染。
+  const state = new Int32Array(n);
+  const path = new Int32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    if (parentIdx[i] < 0) {
+      state[i] = -1;
+      continue;
     }
-    if (!ancestor) return;
-    const parent = record.parent;
-    const index = parent.children.indexOf(record);
-    if (index >= 0) parent.children.splice(index, 1);
-    record.parent = null;
-  });
-  const order = (record: CommentRecord): number => record.page * 100_000 + record.index;
-  records.forEach((record) => record.children.sort((a, b) => order(a) - order(b)));
-  return records.filter((record) => !record.parent).sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-    return order(a) - order(b);
-  });
+    if (state[i] === -1) continue;
+    const passId = i + 1;
+    let cur = i;
+    let pathLen = 0;
+    let cyclic = false;
+    while (cur >= 0) {
+      const st = state[cur];
+      if (st === -1) break;
+      if (st === passId) {
+        cyclic = true;
+        break;
+      }
+      state[cur] = passId;
+      path[pathLen] = cur;
+      pathLen += 1;
+      cur = parentIdx[cur];
+    }
+    if (cyclic) {
+      const record = records[i];
+      const parent = record.parent;
+      if (parent) {
+        const index = parent.children.indexOf(record);
+        if (index >= 0) parent.children.splice(index, 1);
+      }
+      record.parent = null;
+      parentIdx[i] = -1;
+      state[i] = -1;
+    } else {
+      for (let k = 0; k < pathLen; k += 1) state[path[k]] = -1;
+    }
+  }
+  const compareOrder = (a: CommentRecord, b: CommentRecord): number => (
+    (a.page * 100_000 + a.index) - (b.page * 100_000 + b.index)
+  );
+  const roots: CommentRecord[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const record = records[i];
+    if (record.children.length > 1) record.children.sort(compareOrder);
+    if (!record.parent) roots.push(record);
+  }
+  if (roots.length > 1) {
+    roots.sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return compareOrder(a, b);
+    });
+  }
+  return roots;
 }
 
 /**
@@ -72,6 +118,8 @@ interface FlatEntry {
   thread: ThreadLines;
 }
 
+const EMPTY_FULL: number[] = [];
+
 function flattenReplyTree(records: CommentRecord[]): FlatEntry[] {
   const flat: FlatEntry[] = [];
   const roots = buildReplyTree(records);
@@ -80,43 +128,74 @@ function flattenReplyTree(records: CommentRecord[]): FlatEntry[] {
   // 是最后一条时父层竖线只在子楼层横线处收口，否则没有后续兄弟也会垂出一条长线。
   // 层级统一经过 threadLevel/threadColumn 映射：超过缩进上限的深楼层被压平，
   // 卡片缩进与竖线坐标用的是同一套层级，不会出现线跑到卡片外面的情况。
-  const stack: FlatEntry[] = roots.slice().reverse().map((record) => ({ record, depth: 0, thread: { full: [], stop: -1 } }));
-  while (stack.length) {
-    const entry = stack.pop();
-    if (!entry) continue;
+  const stack: FlatEntry[] = [];
+  for (let i = roots.length - 1; i >= 0; i -= 1) {
+    stack.push({ record: roots[i], depth: 0, thread: { full: EMPTY_FULL, stop: -1 } });
+  }
+  while (stack.length > 0) {
+    const entry = stack.pop()!;
     flat.push(entry);
     const children = entry.record.children;
-    children.slice().reverse().forEach((child, index) => {
-      // 反向遍历：第一个处理的是最后一条子楼层。
-      const isLastChild = index === 0;
-      stack.push({
-        record: child,
-        depth: entry.depth + 1,
-        thread: {
-          full: isLastChild ? entry.thread.full : entry.thread.full.concat(threadColumn(entry.depth)),
-          stop: isLastChild ? threadColumn(entry.depth) : -1,
-        },
-      });
+    const childCount = children.length;
+    if (childCount === 0) continue;
+    const nextDepth = entry.depth + 1;
+    const col = threadColumn(entry.depth);
+    const parentFull = entry.thread.full;
+    // 最后一条子楼层（索引 childCount - 1）不追加本层竖线，只在本行收口。
+    stack.push({
+      record: children[childCount - 1],
+      depth: nextDepth,
+      thread: { full: parentFull, stop: col },
     });
+    if (childCount > 1) {
+      // 同父层的所有非末条子楼层共享同一份不可变的 full 数组，避免按兄弟数重复分配。
+      const nonLastFull = parentFull.length ? parentFull.concat(col) : [col];
+      const nonLastThread: ThreadLines = { full: nonLastFull, stop: -1 };
+      for (let i = childCount - 2; i >= 0; i -= 1) {
+        stack.push({
+          record: children[i],
+          depth: nextDepth,
+          thread: nonLastThread,
+        });
+      }
+    }
   }
   return flat;
+}
+
+/** 增量楼层合并器：O(C) 追加每页新评论，避免多页加载时每页 O(P*C) 全量重建 Map。 */
+function createRecordMerger<T extends { floor: number; current?: boolean }>(
+  initial?: ReadonlyArray<T | null | undefined> | null,
+) {
+  const byFloor = new Map<number, number>();
+  const records: T[] = [];
+  function add(group: ReadonlyArray<T | null | undefined> | null | undefined): T[] {
+    if (!Array.isArray(group)) return records;
+    for (let i = 0; i < group.length; i += 1) {
+      const record = group[i];
+      if (!record) continue;
+      const key = record.floor;
+      const existingIndex = byFloor.get(key);
+      if (existingIndex === undefined) {
+        byFloor.set(key, records.length);
+        records.push(record);
+      } else if (record.current) {
+        records[existingIndex] = record;
+      }
+    }
+    return records;
+  }
+  if (initial) add(initial);
+  return { records, add };
 }
 
 function mergeCommentRecords<T extends { floor: number; current?: boolean }>(
   ...groups: Array<ReadonlyArray<T | null | undefined> | null | undefined>
 ): T[] {
-  const merged = new Map<string, T>();
-  groups.forEach((records) => {
-    if (!Array.isArray(records)) return;
-    records.forEach((record) => {
-      if (!record) return;
-      const key = String(record.floor);
-      const previous = merged.get(key);
-      if (!previous || record.current) merged.set(key, record);
-    });
-  });
-  return Array.from(merged.values());
+  const merger = createRecordMerger<T>();
+  for (let i = 0; i < groups.length; i += 1) merger.add(groups[i]);
+  return merger.records;
 }
 
-export { flattenReplyTree, mergeCommentRecords, THREAD_COLUMN_LIMIT, threadLevel };
+export { createRecordMerger, flattenReplyTree, mergeCommentRecords, THREAD_COLUMN_LIMIT, threadLevel };
 export type { FlatEntry, ThreadLines };
