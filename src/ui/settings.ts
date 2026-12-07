@@ -7,7 +7,7 @@ import type { Settings } from './settings-panel';
 // Tampermonkey 菜单 API；测试注入等非 userscript 环境下不存在。
 declare const GM_registerMenuCommand: ((name: string, handler: () => void) => void) | undefined;
 
-// Legacy state/GM bridge; React owns only the settings panel, never site nodes.
+// State/GM bridge; owns only the settings panel, never site nodes.
 function closeSettings() {
   const panel = state.settingsPanel;
   panel?.unmount?.();

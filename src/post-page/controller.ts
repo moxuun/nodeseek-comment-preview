@@ -248,14 +248,38 @@ function createPostPageController({
     }
 
     waitForCommentList(): Promise<Element | null> {
+      const immediate = findCommentList();
+      if (immediate) return Promise.resolve(immediate);
       return new Promise((resolve) => {
-        const started = Date.now();
+        let settled = false;
+        let observer: MutationObserver | null = null;
+        let fallbackTimer = 0;
+        const finish = (list: Element | null): void => {
+          if (settled) return;
+          settled = true;
+          observer?.disconnect();
+          if (fallbackTimer) windowObj.clearTimeout(fallbackTimer);
+          resolve(list);
+        };
         const check = (): void => {
           const list = findCommentList();
-          if (list || Date.now() - started > 12_000) resolve(list);
-          else windowObj.setTimeout(check, 80);
+          if (list) finish(list);
         };
-        check();
+        const root = documentObj.body || documentObj.documentElement;
+        if (root && typeof windowObj.MutationObserver === 'function') {
+          observer = new windowObj.MutationObserver(check);
+          observer.observe(root, { childList: true, subtree: true });
+          fallbackTimer = windowObj.setTimeout(() => finish(findCommentList()), 12_000);
+          check();
+          return;
+        }
+        const started = Date.now();
+        const poll = (): void => {
+          const list = findCommentList();
+          if (list || Date.now() - started > 12_000) finish(list);
+          else fallbackTimer = windowObj.setTimeout(poll, 80);
+        };
+        poll();
       });
     }
 
